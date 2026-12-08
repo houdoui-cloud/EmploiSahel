@@ -1,0 +1,168 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  passwordHash    String
+  role            String
+  emailVerifiedAt DateTime?
+  verifyTokenHash String?
+  verifyExpiresAt DateTime?
+  resetTokenHash  String?
+  resetExpiresAt  DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  candidate CandidateProfile?
+  employer  EmployerProfile?
+  decisions ModerationDecision[]
+  reports   Report[]
+
+  @@index([role])
+}
+
+model CandidateProfile {
+  id         String   @id @default(cuid())
+  accountId  String   @unique
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  fullName   String
+  phone      String
+  country    String
+  city       String
+  headline   String
+  bio        String
+  cvKey      String?
+  cvFileName String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  applications Application[]
+  alerts       JobAlert[]
+}
+
+model EmployerProfile {
+  id           String   @id @default(cuid())
+  accountId    String   @unique
+  account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  name         String
+  slug         String   @unique
+  sector       String
+  country      String
+  city         String
+  description  String
+  contactEmail String
+  contactPhone String?
+  logoKey      String?
+  logoFileName String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  jobs Job[]
+}
+
+model Job {
+  id                String    @id
+  slug              String    @unique
+  employerId        String?
+  employer          EmployerProfile? @relation(fields: [employerId], references: [id])
+  title             String
+  company           String
+  country           String
+  city              String
+  sector            String
+  contractType      String
+  description       String
+  requirements      String
+  salary            String?
+  applyMode         String    @default("external")
+  applyInstructions String
+  contactEmail      String?
+  contactPhone      String?
+  status            String    @default("pending")
+  scamFlags         String    @default("")
+  searchBlob        String
+  postedAt          DateTime
+  expiresAt         DateTime
+  closedAt          DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  applications Application[]
+  decisions    ModerationDecision[]
+  reports      Report[]
+
+  @@index([status, postedAt])
+  @@index([country, city])
+  @@index([sector])
+  @@index([contractType])
+  @@index([employerId])
+  @@index([expiresAt])
+}
+
+model Application {
+  id          String           @id @default(cuid())
+  jobId       String
+  job         Job              @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  candidateId String
+  candidate   CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  message     String           @default("")
+  cvKey       String
+  cvFileName  String
+  status      String           @default("received")
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([jobId, candidateId])
+  @@index([candidateId])
+}
+
+model ModerationDecision {
+  id          String   @id @default(cuid())
+  jobId       String
+  job         Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  moderatorId String
+  moderator   Account  @relation(fields: [moderatorId], references: [id])
+  action      String
+  reason      String
+  createdAt   DateTime @default(now())
+
+  @@index([jobId, createdAt])
+  @@index([createdAt])
+}
+
+model Report {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  accountId String?
+  account   Account? @relation(fields: [accountId], references: [id])
+  reason    String
+  details   String   @default("")
+  status    String   @default("open")
+  createdAt DateTime @default(now())
+
+  @@index([status, createdAt])
+}
+
+model JobAlert {
+  id             String           @id @default(cuid())
+  candidateId    String
+  candidate      CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  label          String
+  q              String           @default("")
+  pays           String           @default("")
+  ville          String           @default("")
+  secteur        String           @default("")
+  contrat        String           @default("")
+  lastNotifiedAt DateTime         @default(now())
+  createdAt      DateTime         @default(now())
+
+  @@index([candidateId])
+}
