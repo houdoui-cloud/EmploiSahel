@@ -211,6 +211,16 @@ p { margin: 0; }
   font-size: 16px;
 }
 .field textarea { min-height: 8.5rem; resize: vertical; }
+.paste-box {
+  min-height: 12rem;
+  border: 1px solid #d9c8ae;
+  background: white;
+  border-radius: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  font-size: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible, .btn:focus-visible, a:focus-visible {
   outline: 3px solid rgba(194, 77, 36, 0.35);
   outline-offset: 1px;

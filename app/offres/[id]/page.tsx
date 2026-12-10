@@ -4,6 +4,7 @@ import { flagOffer, sendApplication } from "@/app/actions";
 import { CsrfField } from "@/components/csrf";
 import { Notice } from "@/components/chrome";
 import { contractLabel, countryName, sectorLabel } from "@/lib/catalog";
+import { importSource, importSourceHref } from "@/lib/import-source";
 import { employmentType, getPublicJob } from "@/lib/jobs";
 import { indexingEnabled, siteUrl } from "@/lib/site";
 import { getAccount } from "@/lib/session";
@@ -32,6 +33,8 @@ export default async function JobPage({ params, searchParams }: Props) {
   const job = await getPublicJob((await params).id);
   if (!job) notFound();
   const account = await getAccount();
+  const origin = importSource(job.source);
+  const sourceHref = origin ? importSourceHref(job.sourceUrl) : null;
   const requirements = job.requirements
     .split("\n")
     .map((line) => line.replace(/^[-•]\s*/, "").trim())
@@ -56,6 +59,7 @@ export default async function JobPage({ params, searchParams }: Props) {
     },
     url: `${siteUrl()}/offres/${job.slug}`,
     directApply: job.applyMode === "internal",
+    ...(sourceHref ? { sameAs: sourceHref } : {}),
   };
 
   return (
@@ -78,12 +82,29 @@ export default async function JobPage({ params, searchParams }: Props) {
             </span>
             <h1>{job.title}</h1>
             <p className="job-company">
-              {job.employer ? <a href={`/entreprises/${job.employer.slug}`}>{job.company}</a> : job.company}
+              {job.employer && job.employer.name === job.company ? (
+                <a href={`/entreprises/${job.employer.slug}`}>{job.company}</a>
+              ) : (
+                job.company
+              )}
             </p>
             <p className="job-meta">
               {job.city}, {countryName(job.country)}
               {job.salary ? ` · ${job.salary}` : ""}
             </p>
+            {origin ? (
+              <p className="job-meta">
+                Source : {origin.label}
+                {sourceHref ? (
+                  <>
+                    {" · "}
+                    <a href={sourceHref} rel="noopener noreferrer" target="_blank">
+                      Annonce originale
+                    </a>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
           </header>
           <div className="prose">
             {paragraphs.map((paragraph) => (
@@ -126,6 +147,13 @@ export default async function JobPage({ params, searchParams }: Props) {
 
         <aside className="apply">
           <h2>{job.applyMode === "internal" ? "Postuler" : "Comment postuler"}</h2>
+          {sourceHref ? (
+            <p>
+              <a className="btn btn-primary" href={sourceHref} rel="noopener noreferrer" target="_blank">
+                {origin?.applyLabel ?? "Annonce originale"}
+              </a>
+            </p>
+          ) : null}
           <p>{job.applyInstructions}</p>
           {job.applyMode === "internal" ? (
             account?.candidate ? (

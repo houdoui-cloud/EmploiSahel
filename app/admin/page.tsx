@@ -5,6 +5,7 @@ import { LogoutButton, Notice } from "@/components/chrome";
 import { JobStateBadge } from "@/components/state-badge";
 import { contractLabel, countryName, sectorLabel } from "@/lib/catalog";
 import { prisma } from "@/lib/db";
+import { importSource, importSourceHref } from "@/lib/import-source";
 import { getAccount } from "@/lib/session";
 import { one, postedLabel } from "@/lib/text";
 
@@ -77,6 +78,12 @@ export default async function AdminPage({
             <a href="/admin/journal">Journal des décisions</a>
             {" · "}
             <a href="/admin/signalements">Signalements</a>
+            {staff.role === "admin" ? (
+              <>
+                {" · "}
+                <a href="/admin/offres/importer-unjobs">Importer une offre UNjobs</a>
+              </>
+            ) : null}
           </p>
         </div>
         <LogoutButton next="/admin" />
@@ -90,42 +97,60 @@ export default async function AdminPage({
         ))}
       </nav>
       <div className="job-list">
-        {jobs.map((job) => (
-          <article key={job.id} className="panel admin-job">
-            <span className="badges">
-              <JobStateBadge job={job} />
-              <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
-              <span className="badge quiet">{sectorLabel(job.sector)}</span>
-            </span>
-            <h2>{job.title}</h2>
-            <p className="job-company">{job.company}</p>
-            <p className="job-meta">
-              {job.city}, {countryName(job.country)} · {postedLabel(job.postedAt)}
-            </p>
-            {job.scamFlags ? <p className="notice err">Contrôle anti-arnaque : {job.scamFlags}</p> : null}
-            <p>{job.description}</p>
-            <form action={decideOffer} className="stack">
-              <CsrfField />
-              <input type="hidden" name="id" value={job.id} />
-              <div className="field">
-                <label htmlFor={`motif-${job.id}`}>Motif</label>
-                <textarea id={`motif-${job.id}`} name="motif" required minLength={8} maxLength={1000} placeholder="Pourquoi cette décision ?" />
-              </div>
-              <div className="actions">
-                {job.status !== "approved" ? (
-                  <button className="btn btn-sahel" name="decision" value="approved" type="submit">
-                    Approuver
-                  </button>
-                ) : null}
-                {job.status !== "rejected" ? (
-                  <button className="btn btn-danger" name="decision" value="rejected" type="submit">
-                    Refuser
-                  </button>
-                ) : null}
-              </div>
-            </form>
-          </article>
-        ))}
+        {jobs.map((job) => {
+          const origin = importSource(job.source);
+          const sourceHref = origin ? importSourceHref(job.sourceUrl) : null;
+          return (
+            <article key={job.id} className="panel admin-job">
+              <span className="badges">
+                <JobStateBadge job={job} />
+                <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
+                <span className="badge quiet">{sectorLabel(job.sector)}</span>
+                {origin ? <span className="badge quiet">{origin.label}</span> : null}
+              </span>
+              <h2>{job.title}</h2>
+              <p className="job-company">{job.company}</p>
+              <p className="job-meta">
+                {job.city}, {countryName(job.country)} · {postedLabel(job.postedAt)}
+              </p>
+              {origin ? (
+                <p>
+                  Source : {origin.label}
+                  {sourceHref ? (
+                    <>
+                      {" · "}
+                      <a href={sourceHref} rel="noopener noreferrer" target="_blank">
+                        Annonce originale
+                      </a>
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              {job.scamFlags ? <p className="notice err">Contrôle anti-arnaque : {job.scamFlags}</p> : null}
+              <p>{job.description}</p>
+              <form action={decideOffer} className="stack">
+                <CsrfField />
+                <input type="hidden" name="id" value={job.id} />
+                <div className="field">
+                  <label htmlFor={`motif-${job.id}`}>Motif</label>
+                  <textarea id={`motif-${job.id}`} name="motif" required minLength={8} maxLength={1000} placeholder="Pourquoi cette décision ?" />
+                </div>
+                <div className="actions">
+                  {job.status !== "approved" ? (
+                    <button className="btn btn-sahel" name="decision" value="approved" type="submit">
+                      Approuver
+                    </button>
+                  ) : null}
+                  {job.status !== "rejected" ? (
+                    <button className="btn btn-danger" name="decision" value="rejected" type="submit">
+                      Refuser
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            </article>
+          );
+        })}
       </div>
       {staff.role === "admin" ? (
         <form className="panel stack" action={addModerator}>
