@@ -14,8 +14,7 @@
     "db:seed": "prisma db seed",
     "check": "node --env-file=.env --import tsx scripts/check.ts",
     "alerts": "node --env-file=.env --import tsx scripts/alerts.ts",
-    "import-reliefweb": "node --env-file=.env --import tsx scripts/import-reliefweb.ts",
-    "import-unjobs": "node --env-file=.env --import tsx scripts/import-unjobs.ts"
+    "import-reliefweb": "node --env-file=.env --import tsx scripts/import-reliefweb.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

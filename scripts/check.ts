@@ -17,16 +17,7 @@ import {
   ReliefWebError,
   sectorFor,
 } from "../lib/reliefweb";
-import {
-  importUnjobsJobs,
-  isUnjobsChallenge,
-  mapUnjobsOffer,
-  parseUnjobsListing,
-  parseUnjobsNextUrl,
-  parseUnjobsVacancy,
-  UNJOBS_EMPLOYER_EMAIL,
-  UNJOBS_USER_AGENT,
-} from "../lib/unjobs";
+import { analyzeUnjobsPaste, mapUnjobsOffer, saveManualUnjobsOffer, UNJOBS_EMPLOYER_EMAIL } from "../lib/unjobs";
 import { detectScam } from "../lib/scam";
 import { readStored, storeBuffer } from "../lib/storage";
 import { safeHttpUrl } from "../lib/text";
@@ -70,17 +61,7 @@ async function deleteReliefWebCheckSentinel() {
   await prisma.job.deleteMany({ where: { sourceKey: reliefCheckSentinel } });
 }
 
-const unjobsFixtureKeys = [
-  "unjobs:fixture-niger-1",
-  "unjobs:fixture-niger-2",
-  "unjobs:fixture-niger-3",
-  "unjobs:fixture-niger-4",
-  "unjobs:fixture-mali-1",
-  "unjobs:fixture-mali-2",
-  "unjobs:fixture-burkina-1",
-  "unjobs:fixture-expiree",
-  ...["niger", "mali", "burkina"].flatMap((code) => [1, 2, 3, 4, 5, 6].map((page) => `unjobs:cap-${code}-${page}`)),
-];
+const unjobsFixtureKeys = ["unjobs:fixture-plan", "unjobs:fixture-unhcr", "unjobs:fixture-crs", "unjobs:fixture-expiree"];
 const unjobsCheckSentinel = "unjobs:keep-check";
 
 function unjobsHtml(name: string) {
@@ -96,337 +77,131 @@ async function deleteUnjobsCheckSentinel() {
 }
 
 async function checkUnjobs(adminId: string, candidate: Parameters<typeof applyToJob>[0]) {
-  const nigerLive = parseUnjobsListing(unjobsHtml("live-listing-niger.html"));
-  assert.equal(nigerLive.length, 3);
-  assert.equal(nigerLive[0]?.title, "SDSR, Gender and Inclusion Specialist, Niamey");
-  assert.equal(nigerLive[0]?.organization, "Plan International");
-  assert.equal(nigerLive[0]?.url, "https://unjobs.org/vacancies/1796878891966");
-  assert.equal(nigerLive[0]?.updatedAt?.toISOString(), "2026-12-10T05:03:11.000Z");
-  assert.match(nigerLive[2]?.title ?? "", /Niveaux 0, 1 & 2/);
-  assert.doesNotMatch(nigerLive[2]?.title ?? "", /&amp;/);
-  assert.equal(parseUnjobsNextUrl(unjobsHtml("live-listing-niger.html"), "https://unjobs.org/duty_stations/niger", "niger"), null);
-  assert.equal(
-    parseUnjobsNextUrl(unjobsHtml("live-pager-gva.html"), "https://unjobs.org/duty_stations/gva", "gva"),
-    "https://unjobs.org/duty_stations/gva/2",
-  );
-
-  const maliLive = parseUnjobsListing(unjobsHtml("live-listing-mali.html"));
-  assert.equal(maliLive[0]?.organization, "UNHCR - United Nations High Commissioner for Refugees");
-  assert.equal(maliLive.length, 3);
-  const burkinaLive = parseUnjobsListing(unjobsHtml("live-listing-burkina.html"));
-  assert.equal(burkinaLive[0]?.organization, "Catholic Relief Services (CRS)");
-  assert.match(burkinaLive[0]?.title ?? "", /Dori/);
-  const dori = mapUnjobsOffer(burkinaLive[0], null, "burkina", new Date("2026-12-10T12:00:00Z"));
-  assert.equal(dori?.country, "burkina");
-  assert.equal(dori?.city, "Dori");
-  const ouaga = mapUnjobsOffer(burkinaLive[1], null, "burkina", new Date("2026-12-10T12:00:00Z"));
-  assert.equal(ouaga?.city, "Ouagadougou");
-
-  const plan = parseUnjobsVacancy(unjobsHtml("live-vacancy-plan.html"));
-  assert.equal(plan?.organization, "Plan International");
-  assert.equal(plan?.countryCode, "niger");
-  assert.equal(plan?.city, "Niamey");
-  assert.equal(plan?.closingAt, null);
-  assert.equal(plan?.applyUrl, null);
-  const planJob = mapUnjobsOffer(nigerLive[0], plan, "niger", new Date("2026-12-10T12:00:00Z"));
-  assert.ok(planJob);
-  assert.match(planJob.description, /Plan International est une organisation/);
-  assert.doesNotMatch(planJob.description, /politiques aux niveaux local/);
-  assert.ok(planJob.description.length <= 500);
-  assert.match(planJob.applyInstructions, /Source : UNjobs/);
-  assert.equal(isUnjobsChallenge(unjobsHtml("challenge.html")), true);
-  assert.equal(
-    isUnjobsChallenge(
-      '<!-- <script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script> --><title>Vacancy</title><ul id="cats"></ul>',
-    ),
-    false,
-  );
-  const info = mapUnjobsOffer(
-    {
-      id: "fixture-info",
-      url: "https://unjobs.org/vacancies/fixture-info",
-      title: "Assistant Public Information Bamako",
-      organization: "UNHCR",
-      updatedAt: null,
-    },
-    null,
-    "mali",
-    new Date("2026-12-10T12:00:00Z"),
-  );
-  assert.notEqual(info?.sector, "education");
-  assert.equal(info?.city, "Bamako");
-  assert.equal(sectorFor(["Information Management Officer Bamako"]), "numerique");
-  assert.equal(sectorFor(["Information and Communications Technology Specialist Niamey"]), "numerique");
-  assert.equal(sectorFor(["Session de formation des enseignants"]), "education");
-  const managed = mapUnjobsOffer(
-    {
-      id: "fixture-info-mgmt",
-      url: "https://unjobs.org/vacancies/fixture-info-mgmt",
-      title: "Information Management Officer Bamako",
-      organization: "OCHA",
-      updatedAt: null,
-    },
-    null,
-    "mali",
-    new Date("2026-12-10T12:00:00Z"),
-  );
-  assert.equal(managed?.sector, "numerique");
-
-  const previousDelay = process.env.UNJOBS_REQUEST_DELAY_MS;
-  process.env.UNJOBS_REQUEST_DELAY_MS = "0";
+  const calls = { n: 0 };
   const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    calls.n += 1;
+    throw new Error("unjobs ne doit pas être contacté");
+  };
   const now = new Date("2026-12-10T12:00:00Z");
   try {
-    const files: Record<string, string> = {
-      "https://unjobs.org/duty_stations/niger": "listing-niger.html",
-      "https://unjobs.org/duty_stations/niger/2": "listing-niger-2.html",
-      "https://unjobs.org/duty_stations/mali": "listing-mali.html",
-      "https://unjobs.org/duty_stations/burkina-faso": "listing-burkina.html",
-      "https://unjobs.org/vacancies/fixture-niger-1": "vacancy-niger-1.html",
-      "https://unjobs.org/vacancies/fixture-niger-3": "vacancy-niger-3.html",
-      "https://unjobs.org/vacancies/fixture-niger-4": "vacancy-niger-4.html",
-      "https://unjobs.org/vacancies/fixture-mali-1": "vacancy-mali-1.html",
-      "https://unjobs.org/vacancies/fixture-mali-2": "vacancy-mali-2.html",
-      "https://unjobs.org/vacancies/fixture-burkina-1": "vacancy-burkina-1.html",
-    };
-    let rewrite = false;
-    const calls: string[] = [];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = String(input);
-      calls.push(url);
-      const headers = new Headers(init?.headers);
-      assert.equal(headers.get("user-agent"), UNJOBS_USER_AGENT);
-      if (url === "https://unjobs.org/vacancies/fixture-niger-2") return new Response("nope", { status: 500 });
-      const name = files[url];
-      assert.ok(name, url);
-      const html = unjobsHtml(name).replace(
-        "Coordinateur santé unjobscheck Niamey",
-        rewrite ? "Titre approuvé qui ne doit pas être écrasé" : "Coordinateur santé unjobscheck Niamey",
-      );
-      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
-    };
+    assert.throws(() => analyzeUnjobsPaste("http://unjobs.org/vacancies/fixture-plan", "texte"), (error: unknown) => error instanceof InputError && error.code === "lien");
+    assert.equal(calls.n, 0);
 
-    const { POST } = await import("../app/api/cron/import-unjobs/route");
-    const secret = process.env.CRON_SECRET || "";
-    assert.ok(secret);
-    globalThis.fetch = async () => {
-      throw new Error("ne pas appeler");
-    };
-    const denied = await POST(new Request("http://localhost/api/cron/import-unjobs", { method: "POST" }));
-    assert.equal(denied.status, 401);
+    const plan = analyzeUnjobsPaste("https://unjobs.org/vacancies/fixture-plan", unjobsHtml("texte-plan-niamey.txt"));
+    assert.equal(plan.usable, true);
+    assert.equal(plan.title, "SDSR, Gender and Inclusion Specialist, Niamey");
+    assert.equal(plan.company, "Plan International");
+    assert.equal(plan.country, "niger");
+    assert.equal(plan.city, "Niamey");
+    assert.equal(plan.contractType, "cdd");
+    assert.equal(plan.closing, "");
+    assert.ok(plan.description.length <= 480);
+    assert.match(plan.description, /Plan International est une organisation/);
+    assert.doesNotMatch(plan.description, /PHRASE_FIN_PLAN/);
 
-    globalThis.fetch = async () => new Response(unjobsHtml("challenge.html"), { status: 403 });
-    const blocked = await POST(
-      new Request("http://localhost/api/cron/import-unjobs", {
-        method: "POST",
-        headers: { authorization: `Bearer ${secret}` },
-      }),
+    const unhcr = analyzeUnjobsPaste("https://unjobs.org/vacancies/fixture-unhcr", unjobsHtml("texte-unhcr-bamako.txt"));
+    assert.equal(unhcr.country, "mali");
+    assert.equal(unhcr.city, "Bamako");
+    assert.equal(unhcr.contractType, "benevolat");
+    assert.match(unhcr.company, /UNHCR/);
+    assert.doesNotMatch(unhcr.description, /PHRASE_FIN_UNHCR/);
+    assert.ok(unhcr.description.length <= 480);
+
+    const crs = analyzeUnjobsPaste("https://unjobs.org/vacancies/fixture-crs", unjobsHtml("texte-crs-dori.txt"));
+    assert.equal(crs.country, "burkina");
+    assert.equal(crs.city, "Dori");
+    assert.match(crs.company, /Catholic Relief Services/);
+    assert.equal(crs.contractType, "cdd");
+    assert.doesNotMatch(crs.description, /PHRASE_FIN_CRS/);
+
+    const html = analyzeUnjobsPaste("https://unjobs.org/vacancies/fixture-html", unjobsHtml("live-vacancy-plan.html"));
+    assert.equal(html.company, "Plan International");
+    assert.equal(html.country, "niger");
+    assert.equal(html.city, "Niamey");
+    assert.match(html.title, /Niamey/);
+
+    const empty = analyzeUnjobsPaste("https://unjobs.org/vacancies/fixture-vide", "bonjour");
+    assert.equal(empty.usable, false);
+    assert.equal(empty.url, "https://unjobs.org/vacancies/fixture-vide");
+
+    assert.equal(sectorFor(["Information Management Officer Bamako"]), "numerique");
+    assert.equal(sectorFor(["Information and Communications Technology Specialist Niamey"]), "numerique");
+    assert.equal(sectorFor(["Session de formation des enseignants"]), "education");
+    const managed = mapUnjobsOffer(
+      {
+        id: "fixture-info-mgmt",
+        url: "https://unjobs.org/vacancies/fixture-info-mgmt",
+        title: "Information Management Officer Bamako",
+        organization: "OCHA",
+        updatedAt: null,
+      },
+      null,
+      "mali",
+      now,
     );
-    assert.equal(blocked.status, 502);
-    const blockedBody = (await blocked.json()) as { created: number; fetched: number; message: string; errors: string[] };
-    assert.equal(blockedBody.created, 0);
-    assert.equal(blockedBody.fetched, 0);
-    assert.equal(blockedBody.errors.length, 3);
-    assert.match(blockedBody.message, /anti-robot/);
-    assert.equal(await prisma.job.count({ where: { sourceKey: { in: unjobsFixtureKeys } } }), 0);
+    assert.equal(managed?.sector, "numerique");
+    assert.equal(calls.n, 0);
 
-    const capCalls: string[] = [];
-    globalThis.fetch = async (input, init) => {
-      const url = String(input);
-      capCalls.push(url);
-      assert.equal(new Headers(init?.headers).get("user-agent"), UNJOBS_USER_AGENT);
-      const listing = url.match(/^https:\/\/unjobs\.org\/duty_stations\/(niger|mali|burkina-faso)(?:\/(\d+))?$/);
-      if (listing) {
-        const slug = listing[1];
-        const page = Number(listing[2] || 1);
-        const code = slug === "burkina-faso" ? "burkina" : slug;
-        const city = code === "niger" ? "Niamey" : code === "mali" ? "Bamako" : "Ouagadougou";
-        const next = page < 9 ? `<a href="https://unjobs.org/duty_stations/${slug}/${page + 1}">Next &gt;</a>` : "";
-        const html = `<div class="job"><a class="jtitle" href="https://unjobs.org/vacancies/cap-${code}-${page}">Responsable import cap ${code} ${page} ${city}</a><br>Org Cap<br>Updated: <time class="upd" datetime="2026-12-01T00:00:00Z"></time></div>${next}`;
-        return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
-      }
-      const vacancy = url.match(/\/vacancies\/cap-(niger|mali|burkina)-(\d+)$/);
-      assert.ok(vacancy, url);
-      const code = vacancy[1];
-      const slug = code === "burkina" ? "burkina-faso" : code;
-      const city = code === "niger" ? "Niamey" : code === "mali" ? "Bamako" : "Ouagadougou";
-      const name = code === "burkina" ? "Burkina Faso" : code === "mali" ? "Mali" : "Niger";
-      const html = `<ul id="cats"><li>Country: <a href="https://unjobs.org/duty_stations/${slug}">${name}</a></li><li>City: <a href="https://unjobs.org/duty_stations/x">${city}</a></li></ul><div class="fp-snippet"><p>Texte de la fiche cap ${code} pour le contrôle de pagination des offres UNjobs au Sahel.</p></div>`;
-      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
-    };
-    const cap = await importUnjobsJobs({ delayMs: 0, now });
-    assert.equal(cap.fetched, 15);
-    assert.equal(cap.created, 15);
-    assert.equal(cap.skipped, 0);
-    assert.ok(!capCalls.some((url) => /\/duty_stations\/[^/]+\/6$/.test(url) || url.includes("cap-niger-6")));
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:cap-niger-6" } }), null);
-    assert.equal((await prisma.job.findUnique({ where: { sourceKey: "unjobs:cap-burkina-5" } }))?.country, "burkina");
-    await deleteUnjobsFixtures();
+    const pending = await saveManualUnjobsOffer({ ...plan, closing: "2099-03-15", publish: false }, now);
+    assert.equal(pending.created, true);
+    const row = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-plan" } });
+    assert.ok(row);
+    assert.equal(row.status, "pending");
+    assert.equal(row.applyMode, "external");
+    assert.equal(row.company, "Plan International");
+    assert.equal(row.country, "niger");
+    assert.equal(row.city, "Niamey");
+    assert.equal(row.sourceUrl, "https://unjobs.org/vacancies/fixture-plan");
+    assert.match(row.applyInstructions, /Source : UNjobs/);
+    assert.match(row.applyInstructions, /https:\/\/unjobs\.org\/vacancies\/fixture-plan/);
+    assert.ok(row.description.length <= 480);
+    assert.doesNotMatch(row.description, /PHRASE_FIN_PLAN/);
+    assert.equal(row.expiresAt.toISOString().slice(0, 10), "2099-03-15");
+    assert.equal((await listing({ q: "gender and inclusion specialist" })).total, 0);
 
-    calls.length = 0;
-    globalThis.fetch = fetchImpl;
-    const imported = await POST(
-      new Request("http://localhost/api/cron/import-unjobs", {
-        method: "POST",
-        headers: { authorization: `Bearer ${secret}` },
-      }),
-    );
-    assert.equal(imported.status, 200);
-    const first = (await imported.json()) as {
-      fetched: number;
-      created: number;
-      skipped: number;
-      errors: string[];
-      countries: Record<string, { fetched: number; created: number; skipped: number }>;
-    };
-    assert.equal(first.fetched, 7);
-    assert.equal(first.created, 5);
-    assert.equal(first.skipped, 2);
-    assert.deepEqual(first.countries.niger, { fetched: 4, created: 3, skipped: 1 });
-    assert.deepEqual(first.countries.mali, { fetched: 2, created: 1, skipped: 1 });
-    assert.deepEqual(first.countries.burkina, { fetched: 1, created: 1, skipped: 0 });
-    assert.ok(first.errors.some((error) => error.includes("fixture-niger-2")));
-    assert.ok(calls.includes("https://unjobs.org/duty_stations/niger/2"));
-    assert.ok(!calls.some((url) => url.includes("/duty_stations/niger/3")));
-    assert.equal(calls.filter((url) => url.endsWith("/vacancies/fixture-niger-1")).length, 1);
-
-    const niger = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-niger-1" } });
-    const stage = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-niger-2" } });
-    const teacher = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-niger-4" } });
-    const mali = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-mali-1" } });
-    const burkina = await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-burkina-1" } });
-    assert.ok(niger && stage && teacher && mali && burkina);
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-niger-3" } }), null);
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-mali-2" } }), null);
-    assert.equal(niger.status, "pending");
-    assert.equal(niger.company, "OMS");
-    assert.equal(niger.country, "niger");
-    assert.equal(niger.city, "Niamey");
-    assert.equal(niger.sector, "sante");
-    assert.equal(niger.contractType, "cdd");
-    assert.equal(niger.applyMode, "external");
-    assert.equal(niger.contactEmail, null);
-    assert.equal(niger.source, "unjobs");
-    assert.equal(niger.sourceUrl, "https://unjobs.org/vacancies/fixture-niger-1");
-    assert.equal(niger.postedAt.toISOString(), "2026-12-01T08:00:00.000Z");
-    assert.match(niger.applyInstructions, /Source : UNjobs/);
-    assert.match(niger.applyInstructions, /https:\/\/unjobs\.org\/vacancies\/fixture-niger-1/);
-    assert.match(niger.applyInstructions, /https:\/\/careers\.example\.org\/apply\/niger-1/);
-    assert.doesNotMatch(niger.applyInstructions, /example\.org\/about/);
-    assert.match(niger.description, /Nous recrutons à Niamey/);
-    assert.doesNotMatch(niger.description, /UNIQUE_MARKER_FIN|<|script/i);
-    assert.ok(niger.description.length <= 500);
-    assert.match(niger.requirements, /Thèmes : Health/);
-    assert.equal(stage.city, "Zinder");
-    assert.equal(stage.contractType, "stage");
-    assert.equal(stage.sector, "eau");
-    assert.equal(stage.company, "Solidarités");
-    assert.match(stage.description, /Le détail de cette offre est publié sur UNjobs/);
-    assert.equal(teacher.sector, "education");
-    assert.equal(teacher.expiresAt.toISOString().slice(0, 10), "2099-03-15");
-    assert.equal(mali.country, "mali");
-    assert.equal(mali.city, "Bamako");
-    assert.equal(mali.contractType, "consultance");
-    assert.equal(mali.sector, "eau");
-    assert.equal(burkina.country, "burkina");
-    assert.equal(burkina.city, "Ouagadougou");
-    assert.equal(burkina.sector, "communication");
-    assert.equal((await listing({ q: "unjobscheck" })).total, 0);
+    const duplicate = await saveManualUnjobsOffer({ ...plan, title: "Autre titre qui ne doit pas être créé", publish: true }, now);
+    assert.equal(duplicate.created, false);
+    if (!duplicate.created) {
+      assert.equal(duplicate.existing.slug, row.slug);
+      assert.equal(duplicate.existing.title, row.title);
+    }
+    assert.equal(await prisma.job.count({ where: { sourceKey: "unjobs:fixture-plan" } }), 1);
 
     const employer = await prisma.employerProfile.findFirst({
       where: { account: { email: UNJOBS_EMPLOYER_EMAIL } },
       include: { account: true },
     });
     assert.equal(employer?.name, "Offres UNjobs");
-    assert.equal(niger.employerId, employer?.id);
-    assert.notEqual(niger.company, employer?.name);
+    assert.equal(row.employerId, employer?.id);
     assert.equal(employer?.account.passwordHash, "disabled");
-    assert.equal(employer?.account.emailVerifiedAt, null);
     await assert.rejects(() => loginAccount(UNJOBS_EMPLOYER_EMAIL, "motdepasse-demo", `uj-login-${stamp}`));
-    await requestPasswordReset(UNJOBS_EMPLOYER_EMAIL, `uj-reset-${stamp}`);
-    const system = await prisma.account.findUnique({ where: { email: UNJOBS_EMPLOYER_EMAIL } });
-    assert.equal(system?.resetTokenHash, null);
-    assert.equal(system?.passwordHash, "disabled");
 
-    const againCalls: string[] = [];
-    const againFetch: typeof fetch = async (input, init) => {
-      againCalls.push(String(input));
-      return fetchImpl(input, init);
-    };
-    globalThis.fetch = againFetch;
-    const again = await importUnjobsJobs({ delayMs: 0, now });
-    assert.equal(again.created, 0);
-    assert.equal(again.skipped, 7);
-    assert.deepEqual(
-      againCalls.filter((url) => url.includes("/vacancies/")).sort(),
-      ["https://unjobs.org/vacancies/fixture-mali-2", "https://unjobs.org/vacancies/fixture-niger-3"].sort(),
-    );
+    const deadline = row.expiresAt.getTime();
+    await moderateJob(adminId, row.id, "approved", "Contrôle collage UNjobs : la date source reste.");
+    const published = await prisma.job.findUnique({ where: { id: row.id } });
+    assert.equal(published?.status, "approved");
+    assert.equal(published?.expiresAt.getTime(), deadline);
+    assert.equal(published?.title, plan.title);
 
-    await moderateJob(adminId, mali.id, "approved", "Contrôle import UNjobs : publication.");
-    await moderateJob(adminId, burkina.id, "rejected", "Contrôle import UNjobs : refus.");
-    rewrite = true;
-    calls.length = 0;
-    globalThis.fetch = fetchImpl;
-    const third = await importUnjobsJobs({ delayMs: 0, now });
-    assert.equal(third.created, 0);
-    assert.equal(third.skipped, 7);
-    const after = await prisma.job.findMany({
-      where: { sourceKey: { in: ["unjobs:fixture-niger-1", "unjobs:fixture-mali-1", "unjobs:fixture-burkina-1", "unjobs:fixture-niger-4"] } },
-    });
-    const byKey = new Map(after.map((job) => [job.sourceKey, job]));
-    assert.equal(byKey.get("unjobs:fixture-niger-1")?.status, "pending");
-    assert.equal(byKey.get("unjobs:fixture-niger-1")?.title, "Coordinateur santé unjobscheck Niamey");
-    assert.equal(byKey.get("unjobs:fixture-mali-1")?.status, "approved");
-    assert.equal(byKey.get("unjobs:fixture-mali-1")?.title, "Consultant WASH unjobscheck Bamako");
-    assert.equal(byKey.get("unjobs:fixture-burkina-1")?.status, "rejected");
-    assert.equal(byKey.get("unjobs:fixture-burkina-1")?.title, "Chargé de communication unjobscheck Ouagadougou");
-    assert.equal(byKey.get("unjobs:fixture-niger-4")?.status, "pending");
-    assert.equal((await listing({ q: "unjobscheck bamako" })).total, 1);
-    assert.equal(await getPublicJob("unjobs-fixture-burkina-1"), null);
-    const publicJob = await getPublicJob("unjobs-fixture-mali-1");
-    assert.ok(publicJob);
-    assert.match(publicJob.applyInstructions, /Source : UNjobs/);
-    const teacherDeadline = teacher.expiresAt.getTime();
-    await moderateJob(adminId, teacher.id, "approved", "Contrôle import UNjobs : la date source reste.");
-    const teacherPublished = await prisma.job.findUnique({ where: { id: teacher.id } });
-    assert.equal(teacherPublished?.status, "approved");
-    assert.equal(teacherPublished?.expiresAt.getTime(), teacherDeadline);
-    await prisma.job.create({
-      data: {
-        id: "unjobs-fixture-expiree",
-        slug: "unjobs-fixture-expiree",
-        source: "unjobs",
-        sourceKey: "unjobs:fixture-expiree",
-        sourceUrl: "https://unjobs.org/vacancies/fixture-expiree",
-        title: "Offre unjobscheck déjà échue",
-        company: "Org Close",
-        country: "niger",
-        city: "Niamey",
-        sector: "ong",
-        contractType: "cdd",
-        description: "Cette offre importée a une date de clôture déjà passée au moment de la modération.",
-        requirements: "Ne pas publier cette offre.",
-        applyMode: "external",
-        applyInstructions: "Source : UNjobs\nhttps://unjobs.org/vacancies/fixture-expiree",
-        status: "pending",
-        searchBlob: "offre unjobscheck echue",
-        postedAt: now,
-        expiresAt: new Date(now.getTime() - 86_400_000),
-      },
-    });
     await assert.rejects(
-      () => moderateJob(adminId, "unjobs-fixture-expiree", "approved", "Contrôle import UNjobs : clôture passée."),
+      () => saveManualUnjobsOffer({ ...crs, closing: "2020-01-01", publish: true }, now),
       (error: unknown) => error instanceof InputError && error.code === "expiree",
     );
-    assert.equal((await prisma.job.findUnique({ where: { id: "unjobs-fixture-expiree" } }))?.status, "pending");
-    const full = await prisma.job.findUnique({
-      where: { id: mali.id },
-      include: { employer: { include: { account: true } } },
-    });
-    assert.ok(full?.employer);
-    await assert.rejects(() => applyToJob(candidate, full, new FormData(), `uj-apply-${stamp}`));
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-crs" } }), null);
 
-    console.log(`UNjobs : fetched ${first.fetched}, created ${first.created}, puis second passage created ${again.created}`);
+    const direct = await saveManualUnjobsOffer({ ...unhcr, closing: "", publish: true }, now);
+    assert.equal(direct.created, true);
+    if (direct.created) {
+      const full = await prisma.job.findUnique({
+        where: { id: direct.id },
+        include: { employer: { include: { account: true } } },
+      });
+      assert.equal(full?.status, "approved");
+      assert.ok(full?.employer);
+      assert.equal((await listing({ q: "assistant public information" })).total, 1);
+      await assert.rejects(() => applyToJob(candidate, full, new FormData(), `uj-apply-${stamp}`));
+    }
 
     await prisma.job.create({
       data: {
@@ -453,11 +228,10 @@ async function checkUnjobs(adminId: string, candidate: Parameters<typeof applyTo
     });
     await deleteUnjobsFixtures();
     assert.ok(await prisma.job.findUnique({ where: { sourceKey: unjobsCheckSentinel } }));
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-niger-1" } }), null);
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:cap-niger-1" } }), null);
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-plan" } }), null);
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "unjobs:fixture-unhcr" } }), null);
+    console.log("UNjobs : collage Plan, UNHCR et CRS, sans requête vers le site");
   } finally {
-    if (previousDelay === undefined) delete process.env.UNJOBS_REQUEST_DELAY_MS;
-    else process.env.UNJOBS_REQUEST_DELAY_MS = previousDelay;
     globalThis.fetch = previousFetch;
     await deleteUnjobsFixtures();
     await deleteUnjobsCheckSentinel();
@@ -872,7 +646,7 @@ async function main() {
   await checkReliefWeb(admin.id, { ...candidate.candidate, account: candidate });
   await checkUnjobs(admin.id, { ...candidate.candidate, account: candidate });
 
-  console.log("Contrôles v1 : recherche, vérification, modération, candidature, alerte, import ReliefWeb, import UNjobs : ok");
+  console.log("Contrôles v1 : recherche, vérification, modération, candidature, alerte, import ReliefWeb, collage UNjobs : ok");
 }
 
 main()

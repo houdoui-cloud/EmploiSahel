@@ -78,6 +78,12 @@ export default async function AdminPage({
             <a href="/admin/journal">Journal des décisions</a>
             {" · "}
             <a href="/admin/signalements">Signalements</a>
+            {staff.role === "admin" ? (
+              <>
+                {" · "}
+                <a href="/admin/offres/importer-unjobs">Importer une offre UNjobs</a>
+              </>
+            ) : null}
           </p>
         </div>
         <LogoutButton next="/admin" />

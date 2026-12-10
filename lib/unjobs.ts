@@ -1,19 +1,18 @@
 import { load, type CheerioAPI } from "cheerio";
 import { Prisma } from "@prisma/client";
-import { cityInCountry, countryByCode } from "@/lib/catalog";
+import { cityInCountry, contractByCode, countryByCode, sectorByCode } from "@/lib/catalog";
 import { prisma } from "@/lib/db";
+import { InputError } from "@/lib/errors";
 import { buildSearchBlob } from "@/lib/jobs";
 import { sectorFor } from "@/lib/reliefweb";
 import { detectScam } from "@/lib/scam";
 import { addDays } from "@/lib/site";
 import { cleanLine, cleanText, fold, safeHttpUrl } from "@/lib/text";
 
-export const UNJOBS_USER_AGENT = "EmploiSahelBot/1.0 (+https://emploisahel-web-production.up.railway.app)";
 export const UNJOBS_EMPLOYER_EMAIL = "offres-unjobs@emploisahel.invalid";
 export const UNJOBS_EMPLOYER_NAME = "Offres UNjobs";
 const UNJOBS_EMPLOYER_SLUG = "offres-unjobs";
 const ORIGIN = "https://unjobs.org";
-const MAX_PAGES = 5;
 const EXCERPT = 480;
 
 export const UNJOBS_COUNTRIES = [
@@ -92,34 +91,6 @@ const BLOCKED_HOSTS = [
   "bootstrapcdn.com",
 ];
 
-export type ImportCounts = {
-  fetched: number;
-  created: number;
-  skipped: number;
-};
-
-export type UnjobsImportResult = ImportCounts & {
-  countries: Record<UnjobsCountryCode, ImportCounts>;
-  errors: string[];
-};
-
-export class UnjobsFetchError extends Error {
-  readonly url: string;
-  readonly status: number;
-  readonly challenge: boolean;
-
-  constructor(url: string, status: number, challenge: boolean) {
-    const message = challenge
-      ? `UNjobs a renvoyé un contrôle anti-robot (HTTP ${status}) pour ${url}.`
-      : `UNjobs est indisponible pour ${url}${status ? ` (HTTP ${status})` : ""}.`;
-    super(message);
-    this.name = "UnjobsFetchError";
-    this.url = url;
-    this.status = status;
-    this.challenge = challenge;
-  }
-}
-
 export type UnjobsCard = {
   id: string;
   url: string;
@@ -157,23 +128,6 @@ type MappedJob = {
   expiresAt: Date;
 };
 
-function emptyCounts(): ImportCounts {
-  return { fetched: 0, created: 0, skipped: 0 };
-}
-
-function delayMs() {
-  const raw = process.env.UNJOBS_REQUEST_DELAY_MS;
-  if (raw == null || raw.trim() === "") return 1000;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0 || value > 10_000) return 1000;
-  return value;
-}
-
-function sleep(ms: number) {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export function isUnjobsChallenge(html: string) {
   const title = html.slice(0, 5000).match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "";
   if (/just a moment|un instant/i.test(title)) return true;
@@ -207,16 +161,18 @@ function absoluteUrl(href: string | undefined) {
   }
 }
 
-function vacancyId(url: string) {
+export function unjobsVacancyUrl(value: string) {
+  const safe = safeHttpUrl(value);
+  if (!safe) return null;
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(safe);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    if (host !== "unjobs.org") return null;
+    if (parsed.protocol !== "https:" || host !== "unjobs.org") return null;
     const parts = parsed.pathname.split("/").filter(Boolean);
     if (parts[0] !== "vacancies" || parts.length !== 2) return null;
     const id = parts[1];
     if (!/^[a-z0-9-]{4,80}$/i.test(id)) return null;
-    return id;
+    return { id, url: `${ORIGIN}/vacancies/${id}` };
   } catch {
     return null;
   }
@@ -338,63 +294,6 @@ function countryFromHref(href: string | undefined) {
   }
 }
 
-export function parseUnjobsListing(html: string): UnjobsCard[] {
-  const $ = load(html);
-  const cards: UnjobsCard[] = [];
-  const seen = new Set<string>();
-  $("div.job").each((_, element) => {
-    const card = $(element);
-    const link = card.find("a.jtitle").first();
-    const href = absoluteUrl(link.attr("href"));
-    if (!href) return;
-    const id = vacancyId(href);
-    if (!id || seen.has(id)) return;
-    const title = cleanLine(squish(link.text()), 400);
-    if (!title) return;
-    seen.add(id);
-    const clone = card.clone();
-    clone.find("a, time, span, script, style, ins, iframe, svg").remove();
-    const organization = cleanLine(squish(clone.text()).replace(/updated\s*:?/i, ""), 160);
-    const stamp = card.find("time.upd").attr("datetime") || card.find("time").attr("datetime") || "";
-    const updated = stamp ? new Date(stamp) : null;
-    cards.push({
-      id,
-      url: `${ORIGIN}/vacancies/${id}`,
-      title,
-      organization: organization || "Organisation non précisée",
-      updatedAt: updated && !Number.isNaN(updated.getTime()) ? updated : null,
-    });
-  });
-  return cards;
-}
-
-export function parseUnjobsNextUrl(html: string, currentUrl: string, slug: string) {
-  const $ = load(html);
-  let href: string | undefined;
-  $("a").each((_, element) => {
-    if (href) return;
-    const label = squish($(element).text());
-    if (!/^next\b/i.test(label)) return;
-    href = $(element).attr("href");
-  });
-  const absolute = absoluteUrl(href);
-  if (!absolute) return null;
-  let url: URL;
-  try {
-    url = new URL(absolute);
-  } catch {
-    return null;
-  }
-  const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  if (url.protocol !== "https:" || host !== "unjobs.org") return null;
-  const parts = url.pathname.split("/").filter(Boolean);
-  if (parts.length !== 3 || parts[0] !== "duty_stations" || parts[1] !== slug) return null;
-  if (!/^[1-9][0-9]{0,2}$/.test(parts[2] ?? "")) return null;
-  const canonical = `${ORIGIN}/${parts.join("/")}`;
-  if (canonical === currentUrl) return null;
-  return canonical;
-}
-
 function applyLink($: CheerioAPI) {
   let found: string | null = null;
   $(".fp-snippet a[href], .bmore a[href], [id^='job'] a[href]").each((_, element) => {
@@ -513,28 +412,6 @@ export function mapUnjobsOffer(
   };
 }
 
-async function readPage(url: string, fetchImpl: typeof fetch) {
-  try {
-    const response = await fetchImpl(url, {
-      headers: {
-        accept: "text/html,application/xhtml+xml",
-        "accept-language": "fr,en;q=0.8",
-        "user-agent": UNJOBS_USER_AGENT,
-      },
-      redirect: "follow",
-      cache: "no-store",
-      signal: AbortSignal.timeout(25_000),
-    });
-    const html = (await response.text()).slice(0, 2_000_000);
-    const challenge = isUnjobsChallenge(html);
-    if (!response.ok || challenge) throw new UnjobsFetchError(url, response.status, challenge || response.status === 403);
-    return html;
-  } catch (error) {
-    if (error instanceof UnjobsFetchError) throw error;
-    throw new UnjobsFetchError(url, 0, false);
-  }
-}
-
 async function ensureUnjobsEmployer() {
   const account = await prisma.account.findUnique({
     where: { email: UNJOBS_EMPLOYER_EMAIL },
@@ -598,111 +475,244 @@ async function uniqueSlug(base: string) {
   return slug;
 }
 
-function pushError(errors: string[], message: string) {
-  if (errors.length < 12) errors.push(message);
+const SKIP_LINES = new Set([
+  "latest",
+  "duty stations",
+  "organizations",
+  "closing soon",
+  "search jobs for",
+  "tags",
+  "skills",
+  "privacy policy",
+  "cookie policy",
+  "unjobs",
+  "more information and application details",
+]);
+
+const TEXT_LABELS: { key: "title" | "country" | "city" | "company"; labels: string[] }[] = [
+  { key: "title", labels: ["description of assignment title"] },
+  { key: "country", labels: ["host entity country", "country", "pays"] },
+  { key: "city", labels: ["duty stations", "duty station", "city", "ville"] },
+  { key: "company", labels: ["organization", "organisation", "host entity"] },
+];
+
+export type UnjobsDraft = {
+  id: string;
+  url: string;
+  title: string;
+  company: string;
+  country: string;
+  city: string;
+  sector: string;
+  contractType: string;
+  closing: string;
+  description: string;
+  usable: boolean;
+};
+
+export type UnjobsSaveResult =
+  | { created: true; id: string; slug: string; status: string }
+  | { created: false; existing: { id: string; slug: string; title: string; status: string } };
+
+function isoDay(date: Date) {
+  return date.toISOString().slice(0, 10);
 }
 
-/**
- * Importe les offres UNjobs dont le lieu d'affectation est au Niger, au Mali ou au Burkina Faso.
- * Chaque offre est créée en `pending`. Une offre déjà stockée n'est pas réécrite.
- */
-export async function importUnjobsJobs(
-  options: { fetchImpl?: typeof fetch; now?: Date; delayMs?: number } = {},
-): Promise<UnjobsImportResult> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const now = options.now ?? new Date();
-  const pause = options.delayMs ?? delayMs();
-  const countries = {
-    niger: emptyCounts(),
-    mali: emptyCounts(),
-    burkina: emptyCounts(),
-  };
-  const errors: string[] = [];
-  const seen = new Set<string>();
-  let employer: { id: string } | null = null;
-  let requests = 0;
+function closingInput(value: string) {
+  const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  return endOfUtcDay(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
 
-  async function pull(url: string) {
-    if (requests > 0) await sleep(pause);
-    requests += 1;
-    return readPage(url, fetchImpl);
+function countryCodeFromName(value: string) {
+  return COUNTRY_BY_NAME[fold(value)] ?? "";
+}
+
+function pickCity(value: string, country: string) {
+  const parts = value.split(/[,;/]|\bet\b/i).map((part) => part.trim()).filter(Boolean);
+  if (country) {
+    const known = countryByCode(country)?.cities.find((city) => fold(value).includes(fold(city)));
+    if (known) return known;
+    const first = parts[0] ? canonicalCity(parts[0], country) : "";
+    return first || "Non précisée";
   }
+  return cleanLine(parts[0] || value, 80);
+}
 
-  for (const country of UNJOBS_COUNTRIES) {
-    let pageUrl: string | null = `${ORIGIN}/duty_stations/${country.slug}`;
-    const visited = new Set<string>();
-    for (let page = 0; page < MAX_PAGES && pageUrl; page += 1) {
-      if (visited.has(pageUrl)) break;
-      visited.add(pageUrl);
-      let html = "";
-      try {
-        html = await pull(pageUrl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Liste UNjobs indisponible";
-        pushError(errors, message);
-        break;
-      }
-      const current = pageUrl;
-      pageUrl = parseUnjobsNextUrl(html, current, country.slug);
-      for (const card of parseUnjobsListing(html)) {
-        if (seen.has(card.id)) continue;
-        seen.add(card.id);
-        countries[country.code].fetched += 1;
-        const existing = await prisma.job.findUnique({ where: { sourceKey: `unjobs:${card.id}` }, select: { id: true } });
-        if (existing) {
-          countries[country.code].skipped += 1;
-          continue;
-        }
-        let vacancy: UnjobsVacancy | null = null;
-        try {
-          vacancy = parseUnjobsVacancy(await pull(card.url));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Fiche UNjobs indisponible";
-          pushError(errors, message);
-        }
-        const mapped = mapUnjobsOffer(card, vacancy, country.code, now);
-        if (!mapped) {
-          countries[country.code].skipped += 1;
-          continue;
-        }
-        employer ??= await ensureUnjobsEmployer();
-        const { id, sourceKey, sourceUrl, ...rest } = mapped;
-        try {
-          await prisma.job.create({
-            data: {
-              id,
-              sourceKey,
-              sourceUrl,
-              source: "unjobs",
-              slug: await uniqueSlug(id),
-              employerId: employer.id,
-              ...rest,
-              salary: null,
-              applyMode: "external",
-              contactEmail: null,
-              contactPhone: null,
-              status: "pending",
-              scamFlags: detectScam(rest.title, rest.description, rest.requirements, rest.applyInstructions).join(", "),
-              searchBlob: `${buildSearchBlob({ ...rest, salary: null })} unjobs`,
-            },
-          });
-          countries[country.code].created += 1;
-        } catch (error) {
-          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-            countries[country.code].skipped += 1;
-            continue;
-          }
-          throw error;
-        }
+function htmlToPlain(html: string) {
+  const $ = load(html);
+  $("script, style, noscript, ins, iframe, svg").remove();
+  $("br").replaceWith("\n");
+  $("p, li, h1, h2, h3, tr, div").each((_, element) => {
+    $(element).prepend("\n");
+  });
+  return ($("body").length ? $("body").text() : $.root().text()).replace(/\u00a0/g, " ");
+}
+
+function parsePlainVacancy(text: string) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n").map((line) => line.trim()).filter(Boolean);
+  const fields: Partial<Record<"title" | "country" | "city" | "company", string>> = {};
+  const narrative: string[] = [];
+  for (const line of lines) {
+    const match = line.match(/^([^:]{2,60}):\s*(.+)$/);
+    if (match) {
+      const label = fold(match[1]);
+      const rule = TEXT_LABELS.find((item) => item.labels.some((name) => label === fold(name)));
+      if (rule && !fields[rule.key]) {
+        fields[rule.key] = match[2].trim();
+        continue;
       }
     }
+    if (!SKIP_LINES.has(fold(line))) narrative.push(line);
+  }
+  return { fields, narrative: narrative.join("\n") };
+}
+
+function draftFromParts(
+  vacancyUrl: { id: string; url: string },
+  parts: { title: string; company: string; country: string; city: string; description: string; themes: string[]; skills: string[]; closingAt: Date | null },
+): UnjobsDraft {
+  const title = cleanLine(parts.title, 120);
+  const company = cleanLine(parts.company, 120);
+  const country = parts.country;
+  const city = country ? pickCity(parts.city || title, country) : cleanLine(parts.city, 80);
+  const description = excerpt(parts.description);
+  const sector = sectorFor([title, company, ...parts.themes, ...parts.skills, description.slice(0, 400)]);
+  const contractType = contractForOffer(title, `${description}\n${parts.skills.join(" ")}`);
+  return {
+    id: vacancyUrl.id,
+    url: vacancyUrl.url,
+    title,
+    company,
+    country,
+    city: city === "Non précisée" ? "" : city,
+    sector,
+    contractType,
+    closing: parts.closingAt ? isoDay(parts.closingAt) : "",
+    description,
+    usable: title.length >= 8,
+  };
+}
+
+/** Lit un collage (texte ou HTML) sans aucun appel vers unjobs.org. */
+export function analyzeUnjobsPaste(url: string, content: string): UnjobsDraft {
+  const vacancyUrl = unjobsVacancyUrl(url);
+  if (!vacancyUrl) throw new InputError("lien");
+  const raw = content.replace(/\u0000/g, "").slice(0, 200_000);
+  const looksHtml = /<(?:html|body|div|p|ul|h[1-6]|br|table|li)\b/i.test(raw);
+  let title = "";
+  let company = "";
+  let country = "";
+  let city = "";
+  let description = "";
+  let themes: string[] = [];
+  let skills: string[] = [];
+  let closingAt: Date | null = null;
+  if (looksHtml) {
+    const vacancy = parseUnjobsVacancy(raw);
+    const $ = load(raw);
+    title = cleanLine(squish($("h2").first().text()), 200);
+    if (vacancy) {
+      company = vacancy.organization;
+      country = vacancy.countryCode ?? "";
+      city = vacancy.city;
+      description = vacancy.description;
+      themes = vacancy.themes;
+      skills = vacancy.skills;
+      closingAt = vacancy.closingAt;
+    }
+  }
+  const plain = parsePlainVacancy(looksHtml ? htmlToPlain(raw) : raw);
+  title = title || plain.fields.title || plain.narrative.split("\n").find((line) => line.trim().length >= 8) || "";
+  company = company || plain.fields.company || "";
+  country = country || countryCodeFromName(plain.fields.country || "");
+  city = city || plain.fields.city || "";
+  description = description || plain.narrative;
+  closingAt = closingAt ?? closingFromText(plain.narrative);
+  return draftFromParts(vacancyUrl, { title, company, country, city, description, themes, skills, closingAt });
+}
+
+export async function saveManualUnjobsOffer(
+  input: {
+    url: string;
+    title: string;
+    company: string;
+    country: string;
+    city: string;
+    sector: string;
+    contractType: string;
+    closing: string;
+    description: string;
+    publish: boolean;
+  },
+  now = new Date(),
+): Promise<UnjobsSaveResult> {
+  const vacancyUrl = unjobsVacancyUrl(input.url);
+  if (!vacancyUrl) throw new InputError("lien");
+  const title = cleanLine(input.title, 120);
+  const company = cleanLine(input.company, 120);
+  const city = cleanLine(input.city, 80);
+  const description = cleanText(input.description, EXCERPT);
+  const country = input.country.trim();
+  const sector = input.sector.trim();
+  const contractType = input.contractType.trim();
+  if (title.length < 8 || company.length < 2 || city.length < 2 || description.length < 40) throw new InputError("champs");
+  if (!countryByCode(country) || !sectorByCode(sector) || !contractByCode(contractType)) throw new InputError("catalogue");
+  const closing = input.closing.trim() ? closingInput(input.closing) : null;
+  if (input.closing.trim() && !closing) throw new InputError("champs");
+  if (input.publish && closing && closing.getTime() <= now.getTime()) throw new InputError("expiree");
+
+  const sourceKey = `unjobs:${vacancyUrl.id}`;
+  const existing = await prisma.job.findUnique({ where: { sourceKey } });
+  if (existing) {
+    return { created: false, existing: { id: existing.id, slug: existing.slug, title: existing.title, status: existing.status } };
   }
 
-  const totals = emptyCounts();
-  for (const counts of Object.values(countries)) {
-    totals.fetched += counts.fetched;
-    totals.created += counts.created;
-    totals.skipped += counts.skipped;
+  const employer = await ensureUnjobsEmployer();
+  const requirements = "Le profil complet est sur l'annonce originale UNjobs.";
+  const applyInstructions = cleanText(
+    `Les candidatures ne passent pas par EmploiSahel. Postulez sur l'annonce originale.\n\nSource : UNjobs\n${vacancyUrl.url}`,
+    2000,
+  );
+  const postedAt = now;
+  const expiresAt = closing ?? addDays(now, 30);
+  const id = `unjobs-${vacancyUrl.id}`;
+  try {
+    const job = await prisma.job.create({
+      data: {
+        id,
+        sourceKey,
+        sourceUrl: vacancyUrl.url,
+        source: "unjobs",
+        slug: await uniqueSlug(id),
+        employerId: employer.id,
+        title,
+        company,
+        country,
+        city,
+        sector,
+        contractType,
+        description,
+        requirements,
+        applyInstructions,
+        salary: null,
+        applyMode: "external",
+        contactEmail: null,
+        contactPhone: null,
+        status: input.publish ? "approved" : "pending",
+        scamFlags: detectScam(title, description, requirements, applyInstructions).join(", "),
+        searchBlob: `${buildSearchBlob({ title, company, city, country, sector, contractType, description, requirements, salary: null })} unjobs`,
+        postedAt,
+        expiresAt,
+      },
+    });
+    return { created: true, id: job.id, slug: job.slug, status: job.status };
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      const again = await prisma.job.findUnique({ where: { sourceKey } });
+      if (again) return { created: false, existing: { id: again.id, slug: again.slug, title: again.title, status: again.status } };
+    }
+    throw error;
   }
-  return { ...totals, countries, errors };
 }
+
