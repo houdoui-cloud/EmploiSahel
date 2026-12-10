@@ -4,10 +4,11 @@ import { flagOffer, sendApplication } from "@/app/actions";
 import { CsrfField } from "@/components/csrf";
 import { Notice } from "@/components/chrome";
 import { contractLabel, countryName, sectorLabel } from "@/lib/catalog";
+import { importSource, importSourceHref } from "@/lib/import-source";
 import { employmentType, getPublicJob } from "@/lib/jobs";
 import { indexingEnabled, siteUrl } from "@/lib/site";
 import { getAccount } from "@/lib/session";
-import { formatPhone, one, postedLabel, safeHttpUrl } from "@/lib/text";
+import { formatPhone, one, postedLabel } from "@/lib/text";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,8 @@ export default async function JobPage({ params, searchParams }: Props) {
   const job = await getPublicJob((await params).id);
   if (!job) notFound();
   const account = await getAccount();
-  const sourceHref = job.source === "reliefweb" ? safeHttpUrl(job.sourceUrl ?? "") : null;
+  const origin = importSource(job.source);
+  const sourceHref = origin ? importSourceHref(job.sourceUrl) : null;
   const requirements = job.requirements
     .split("\n")
     .map((line) => line.replace(/^[-•]\s*/, "").trim())
@@ -90,9 +92,9 @@ export default async function JobPage({ params, searchParams }: Props) {
               {job.city}, {countryName(job.country)}
               {job.salary ? ` · ${job.salary}` : ""}
             </p>
-            {job.source === "reliefweb" ? (
+            {origin ? (
               <p className="job-meta">
-                Source : ReliefWeb
+                Source : {origin.label}
                 {sourceHref ? (
                   <>
                     {" · "}
@@ -148,7 +150,7 @@ export default async function JobPage({ params, searchParams }: Props) {
           {sourceHref ? (
             <p>
               <a className="btn btn-primary" href={sourceHref} rel="noopener noreferrer" target="_blank">
-                Postuler sur ReliefWeb
+                {origin?.applyLabel ?? "Annonce originale"}
               </a>
             </p>
           ) : null}

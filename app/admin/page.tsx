@@ -5,8 +5,9 @@ import { LogoutButton, Notice } from "@/components/chrome";
 import { JobStateBadge } from "@/components/state-badge";
 import { contractLabel, countryName, sectorLabel } from "@/lib/catalog";
 import { prisma } from "@/lib/db";
+import { importSource, importSourceHref } from "@/lib/import-source";
 import { getAccount } from "@/lib/session";
-import { one, postedLabel, safeHttpUrl } from "@/lib/text";
+import { one, postedLabel } from "@/lib/text";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Modération", robots: { index: false, follow: false } };
@@ -91,23 +92,24 @@ export default async function AdminPage({
       </nav>
       <div className="job-list">
         {jobs.map((job) => {
-          const sourceHref = job.source === "reliefweb" ? safeHttpUrl(job.sourceUrl ?? "") : null;
+          const origin = importSource(job.source);
+          const sourceHref = origin ? importSourceHref(job.sourceUrl) : null;
           return (
             <article key={job.id} className="panel admin-job">
               <span className="badges">
                 <JobStateBadge job={job} />
                 <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
                 <span className="badge quiet">{sectorLabel(job.sector)}</span>
-                {job.source === "reliefweb" ? <span className="badge quiet">ReliefWeb</span> : null}
+                {origin ? <span className="badge quiet">{origin.label}</span> : null}
               </span>
               <h2>{job.title}</h2>
               <p className="job-company">{job.company}</p>
               <p className="job-meta">
                 {job.city}, {countryName(job.country)} · {postedLabel(job.postedAt)}
               </p>
-              {job.source === "reliefweb" ? (
+              {origin ? (
                 <p>
-                  Source : ReliefWeb
+                  Source : {origin.label}
                   {sourceHref ? (
                     <>
                       {" · "}

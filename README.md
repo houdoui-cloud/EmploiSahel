@@ -73,6 +73,17 @@ La réponse est `{ "fetched", "created", "skipped" }`. Une date de clôture déj
 
 Les offres importées sont rattachées au compte système « Offres ReliefWeb » (`offres-reliefweb@emploisahel.invalid`), qui n'a pas de mot de passe utilisable.
 
+Import des offres UNjobs pour les lieux d'affectation au Niger, au Mali et au Burkina Faso (`https://unjobs.org/duty_stations/niger`, `/mali` et `/burkina-faso`). Le slug avec tiret est celui du site : `/duty_stations/burkina_faso` répond, mais sans les annonces. Elles arrivent **en attente** de modération, avec un court extrait, le lien vers la fiche UNjobs et la mention « Source : UNjobs ». Les candidatures se font sur UNjobs, pas via le formulaire EmploiSahel. Relancer l'import ne crée pas de doublon et ne réécrit pas une offre déjà en base. Les pages sont lues l'une après l'autre (au plus 5 pages par pays), avec une pause d'environ une seconde et l'agent `EmploiSahelBot/1.0`.
+
+```bash
+npm run import-unjobs
+curl -X POST -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/import-unjobs
+```
+
+La réponse contient `{ "fetched", "created", "skipped" }` pour le total et pour chaque pays (`countries.niger`, `countries.mali`, `countries.burkina`). Une date de clôture déjà passée est ignorée ; sans date de clôture, l'offre est proposée pour 30 jours. Si UNjobs renvoie un contrôle anti-robot et qu'aucune offre n'a pu être lue, l'endpoint répond 502.
+
+Les offres importées sont rattachées au compte système « Offres UNjobs » (`offres-unjobs@emploisahel.invalid`), qui n'a pas de mot de passe utilisable.
+
 ## Variables de production
 
 Railway injecte `PORT` tout seul. Le démarrage écoute cette valeur (`next start -H 0.0.0.0 -p $PORT`). Ne la fixez pas à la main.
@@ -86,7 +97,7 @@ Le disque du conteneur est éphémère : sans stockage S3, les CV et logos dispa
 | `DATABASE_URL` | Postgres. Sans elle Prisma ne démarre pas. | Référence Railway du plugin Postgres, par exemple `${{Postgres.DATABASE_URL}}` |
 | `SESSION_SECRET` | Signature des cookies de session. | `VeAW05UiuUv0Z5sIY79iCt0xiZq3rPANl6AqoXF1nZo=` (ou `openssl rand -base64 32`) |
 | `APP_URL` | Liens des e-mails, canoniques, sitemap. Sans slash final. | `https://<votre-service>.up.railway.app` |
-| `CRON_SECRET` | Autorise `POST /api/cron/alertes` et `POST /api/cron/import-reliefweb` (`Authorization: Bearer …`). Sans secret, l’endpoint répond 401. | `3qhVAu4uVxIzxj2/0SdU26J8yvmwwBB1E3GI6zpzUkQ=` (ou `openssl rand -base64 32`) |
+| `CRON_SECRET` | Autorise `POST /api/cron/alertes`, `POST /api/cron/import-reliefweb` et `POST /api/cron/import-unjobs` (`Authorization: Bearer …`). Sans secret, l’endpoint répond 401. | `3qhVAu4uVxIzxj2/0SdU26J8yvmwwBB1E3GI6zpzUkQ=` (ou `openssl rand -base64 32`) |
 | `EMAIL_PROVIDER` | `resend` ou `smtp`. | `resend` |
 | `EMAIL_FROM` | Expéditeur accepté par le fournisseur. | `EmploiSahel <noreply@votredomaine>` |
 | `RESEND_API_KEY` | Obligatoire si `EMAIL_PROVIDER=resend`. | Clé du tableau Resend |
@@ -130,7 +141,7 @@ Commandes (déjà dans `railway.toml` et `package.json`) :
 3. Ajoutez un bucket et renseignez `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`. `S3_REGION=auto` et `S3_FORCE_PATH_STYLE=true` conviennent au bucket Railway.
 4. Collez `SESSION_SECRET`, `CRON_SECRET`, `APP_URL`, `EMAIL_PROVIDER`, `EMAIL_FROM` et la clé du fournisseur d’e-mail.
 5. Laissez `ALLOW_INDEXING` absent ou à `false` tant que les offres de démonstration sont en base.
-6. Planifiez `POST /api/cron/alertes` et `POST /api/cron/import-reliefweb` avec l’en-tête `Authorization: Bearer <CRON_SECRET>`. Pour l'import, définissez d'abord `RELIEFWEB_APPNAME` avec un appname approuvé par ReliefWeb.
+6. Planifiez `POST /api/cron/alertes`, `POST /api/cron/import-reliefweb` et `POST /api/cron/import-unjobs` avec l’en-tête `Authorization: Bearer <CRON_SECRET>`. Pour ReliefWeb, définissez d'abord `RELIEFWEB_APPNAME` avec un appname approuvé.
 7. Après le premier déploiement, `npx prisma db seed` dans un shell du service seulement si vous voulez le jeu fictif.
 
 ## Pile
