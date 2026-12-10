@@ -13,7 +13,8 @@
     "db:setup": "node scripts/prepare.mjs && prisma generate && prisma migrate deploy && prisma db seed",
     "db:seed": "prisma db seed",
     "check": "node --env-file=.env --import tsx scripts/check.ts",
-    "alerts": "node --env-file=.env --import tsx scripts/alerts.ts"
+    "alerts": "node --env-file=.env --import tsx scripts/alerts.ts",
+    "import-reliefweb": "node --env-file=.env --import tsx scripts/import-reliefweb.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

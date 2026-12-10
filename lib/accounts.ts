@@ -172,7 +172,8 @@ export async function requestPasswordReset(emailRaw: string, ip = "local") {
   const email = cleanLine(emailRaw, 160).toLowerCase();
   rateLimit(`reset:${email || ip}`, 5, 60 * 60_000);
   const account = email ? await prisma.account.findUnique({ where: { email } }) : null;
-  if (!account) return;
+  // Comptes système (mot de passe inutilisable) : pas de lien de réinitialisation.
+  if (!account || !account.passwordHash.startsWith("scrypt$")) return;
   const { token, hash } = tokenPair();
   await prisma.account.update({
     where: { id: account.id },

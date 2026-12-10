@@ -6,7 +6,7 @@ import { JobStateBadge } from "@/components/state-badge";
 import { contractLabel, countryName, sectorLabel } from "@/lib/catalog";
 import { prisma } from "@/lib/db";
 import { getAccount } from "@/lib/session";
-import { one, postedLabel } from "@/lib/text";
+import { one, postedLabel, safeHttpUrl } from "@/lib/text";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Modération", robots: { index: false, follow: false } };
@@ -90,42 +90,59 @@ export default async function AdminPage({
         ))}
       </nav>
       <div className="job-list">
-        {jobs.map((job) => (
-          <article key={job.id} className="panel admin-job">
-            <span className="badges">
-              <JobStateBadge job={job} />
-              <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
-              <span className="badge quiet">{sectorLabel(job.sector)}</span>
-            </span>
-            <h2>{job.title}</h2>
-            <p className="job-company">{job.company}</p>
-            <p className="job-meta">
-              {job.city}, {countryName(job.country)} · {postedLabel(job.postedAt)}
-            </p>
-            {job.scamFlags ? <p className="notice err">Contrôle anti-arnaque : {job.scamFlags}</p> : null}
-            <p>{job.description}</p>
-            <form action={decideOffer} className="stack">
-              <CsrfField />
-              <input type="hidden" name="id" value={job.id} />
-              <div className="field">
-                <label htmlFor={`motif-${job.id}`}>Motif</label>
-                <textarea id={`motif-${job.id}`} name="motif" required minLength={8} maxLength={1000} placeholder="Pourquoi cette décision ?" />
-              </div>
-              <div className="actions">
-                {job.status !== "approved" ? (
-                  <button className="btn btn-sahel" name="decision" value="approved" type="submit">
-                    Approuver
-                  </button>
-                ) : null}
-                {job.status !== "rejected" ? (
-                  <button className="btn btn-danger" name="decision" value="rejected" type="submit">
-                    Refuser
-                  </button>
-                ) : null}
-              </div>
-            </form>
-          </article>
-        ))}
+        {jobs.map((job) => {
+          const sourceHref = job.source === "reliefweb" ? safeHttpUrl(job.sourceUrl ?? "") : null;
+          return (
+            <article key={job.id} className="panel admin-job">
+              <span className="badges">
+                <JobStateBadge job={job} />
+                <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
+                <span className="badge quiet">{sectorLabel(job.sector)}</span>
+                {job.source === "reliefweb" ? <span className="badge quiet">ReliefWeb</span> : null}
+              </span>
+              <h2>{job.title}</h2>
+              <p className="job-company">{job.company}</p>
+              <p className="job-meta">
+                {job.city}, {countryName(job.country)} · {postedLabel(job.postedAt)}
+              </p>
+              {job.source === "reliefweb" ? (
+                <p>
+                  Source : ReliefWeb
+                  {sourceHref ? (
+                    <>
+                      {" · "}
+                      <a href={sourceHref} rel="noopener noreferrer" target="_blank">
+                        Annonce originale
+                      </a>
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              {job.scamFlags ? <p className="notice err">Contrôle anti-arnaque : {job.scamFlags}</p> : null}
+              <p>{job.description}</p>
+              <form action={decideOffer} className="stack">
+                <CsrfField />
+                <input type="hidden" name="id" value={job.id} />
+                <div className="field">
+                  <label htmlFor={`motif-${job.id}`}>Motif</label>
+                  <textarea id={`motif-${job.id}`} name="motif" required minLength={8} maxLength={1000} placeholder="Pourquoi cette décision ?" />
+                </div>
+                <div className="actions">
+                  {job.status !== "approved" ? (
+                    <button className="btn btn-sahel" name="decision" value="approved" type="submit">
+                      Approuver
+                    </button>
+                  ) : null}
+                  {job.status !== "rejected" ? (
+                    <button className="btn btn-danger" name="decision" value="rejected" type="submit">
+                      Refuser
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            </article>
+          );
+        })}
       </div>
       {staff.role === "admin" ? (
         <form className="panel stack" action={addModerator}>

@@ -26,10 +26,11 @@ export async function moderateJob(moderatorId: string, jobId: string, action: st
       data: { jobId: job.id, moderatorId, action, reason },
     }),
   ]);
-  if (job.employer) {
+  const employerEmail = job.employer?.account.email ?? "";
+  if (job.employer && !employerEmail.endsWith(".invalid")) {
     const approved = action === "approved";
     await sendEmail({
-      to: job.employer.account.email,
+      to: employerEmail,
       subject: approved ? `Offre publiée — ${job.title}` : `Offre refusée — ${job.title}`,
       text: approved
         ? `Votre offre « ${job.title} » est en ligne.\n${siteUrl()}/offres/${job.slug}\n\nMotif : ${reason}\n`

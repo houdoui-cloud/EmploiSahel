@@ -22,6 +22,17 @@ export function cleanText(value: string, max: number) {
   return value.replace(/\r\n/g, "\n").trim().slice(0, max);
 }
 
+/** http(s) only. Rejects javascript:, data:, and malformed values. */
+export function safeHttpUrl(value: string) {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function postedLabel(date: Date) {
   const day = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Niamey",

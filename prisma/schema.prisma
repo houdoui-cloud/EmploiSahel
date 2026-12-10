@@ -86,6 +86,9 @@ model Job {
   contactEmail      String?
   contactPhone      String?
   status            String    @default("pending")
+  source            String?
+  sourceKey         String?   @unique
+  sourceUrl         String?
   scamFlags         String    @default("")
   searchBlob        String
   postedAt          DateTime

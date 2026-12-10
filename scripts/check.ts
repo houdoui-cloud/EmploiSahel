@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
-import { loginAccount, registerCandidate, registerEmployer, verifyEmail } from "../lib/accounts";
+import { loginAccount, registerCandidate, registerEmployer, requestPasswordReset, verifyEmail } from "../lib/accounts";
 import { runAlerts, saveAlert } from "../lib/alerts";
 import { applyToJob, setApplicationStatus } from "../lib/applications";
 import { createJobForEmployer, emptyListing, getPublicJob, listJobs } from "../lib/jobs";
 import { moderateJob } from "../lib/moderation";
 import { tokensMatch } from "../lib/password";
 import { rateLimit, resetRateLimits } from "../lib/rate-limit";
+import {
+  importReliefWebJobs,
+  mapReliefWebJob,
+  plainFromMarkup,
+  RELIEFWEB_EMPLOYER_EMAIL,
+  ReliefWebError,
+} from "../lib/reliefweb";
 import { detectScam } from "../lib/scam";
 import { readStored, storeBuffer } from "../lib/storage";
+import { safeHttpUrl } from "../lib/text";
 
 const prisma = new PrismaClient();
 const stamp = Date.now();
@@ -34,9 +42,282 @@ function tokenFrom(email: string, path: string) {
   return match[1];
 }
 
+function reliefJob(partial: Record<string, unknown>, fields: Record<string, unknown>) {
+  return { ...partial, fields };
+}
+
+async function checkReliefWeb(adminId: string, candidate: Parameters<typeof applyToJob>[0]) {
+  const plain = plainFromMarkup(
+    "<p>Bonjour <b>Bamako</b></p><script>alert(1)</script><a href=\"javascript:alert(1)\">x</a> <a href=\"https://reliefweb.int/x\">lien</a>\n\n## Titre\n\n**important**",
+  );
+  assert.match(plain, /Bonjour Bamako/);
+  assert.match(plain, /lien \(https:\/\/reliefweb\.int\/x\)/);
+  assert.match(plain, /Titre/);
+  assert.match(plain, /important/);
+  assert.doesNotMatch(plain, /alert|script|javascript:|<|#/);
+  assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+  assert.equal(safeHttpUrl("https://reliefweb.int/job/1"), "https://reliefweb.int/job/1");
+
+  const now = new Date();
+  const closing = new Date(now.getTime() + 20 * 86_400_000);
+  closing.setMilliseconds(0);
+  const past = new Date(now.getTime() - 2 * 86_400_000);
+  past.setMilliseconds(0);
+  const created = new Date(now.getTime() - 5 * 86_400_000);
+  created.setMilliseconds(0);
+
+  const tombouctou = mapReliefWebJob(
+    reliefJob(
+      { id: 1 },
+      {
+        title: "Infirmier à Tombouctou",
+        status: "published",
+        country: [{ name: "Mali", iso3: "MLI", primary: true }],
+        city: [{ name: "Timbuktu" }],
+        source: [{ name: "Croix-Rouge" }],
+        type: [{ name: "Job" }],
+        theme: [{ name: "Health" }],
+        body: "Poste d'infirmier à Tombouctou pour un centre de santé pendant six mois.",
+        date: { created: created.toISOString(), closing: closing.toISOString() },
+      },
+    ),
+    now,
+  );
+  assert.equal(tombouctou?.city, "Tombouctou");
+  assert.equal(tombouctou?.country, "mali");
+  assert.equal(tombouctou?.contractType, "cdd");
+  assert.equal(tombouctou?.sector, "sante");
+
+  const previousAppname = process.env.RELIEFWEB_APPNAME;
+  process.env.RELIEFWEB_APPNAME = "check-emploisahel";
+  const previousFetch = globalThis.fetch;
+  try {
+    await assert.rejects(
+      () => importReliefWebJobs({ fetchImpl: async () => Response.json({ error: { message: "You are not using an approved appname" } }, { status: 403 }) }),
+      (error: unknown) => {
+        assert.ok(error instanceof ReliefWebError);
+        assert.equal(error.needsApproval, true);
+        assert.equal(error.status, 403);
+        assert.match(error.message, /RELIEFWEB_APPNAME/);
+        assert.match(error.message, /pré-approuvé/);
+        return true;
+      },
+    );
+    assert.equal(await prisma.job.count({ where: { source: "reliefweb" } }), 0);
+
+    const titleMali = "Coordinateur reliefwebcheck Bamako";
+    const titleBurkina = "Stage reliefwebcheck Bobo";
+    const titleNiger = "Enseignant reliefwebcheck Niamey";
+    const jobs = [
+      reliefJob(
+        { id: 900001 },
+        {
+          title: titleMali,
+          status: "published",
+          url: "https://reliefweb.int/job/900001",
+          date: { created: created.toISOString(), closing: closing.toISOString() },
+          country: [
+            { name: "Mali", iso3: "MLI", primary: true },
+            { name: "Niger", iso3: "NER", primary: false },
+          ],
+          city: [{ name: "Niamey" }, { name: "Bamako" }],
+          source: [{ name: "World Health Organization", shortname: "OMS" }],
+          type: [{ name: "Consultancy" }],
+          theme: [{ name: "Health" }],
+          career_categories: [{ name: "Program/Project Management" }],
+          experience: [{ name: "3-4 years" }],
+          body: "<p>Nous recrutons à Bamako pour un poste de coordination santé.</p><script>alert('xss')</script><p>Voir <a href=\"javascript:alert(1)\">ici</a> et <a href=\"https://reliefweb.int/job/900001\">l'annonce</a>.</p>",
+        },
+      ),
+      reliefJob(
+        { id: 900002 },
+        {
+          title: titleBurkina,
+          status: "published",
+          date: { created: created.toISOString(), closing: closing.toISOString() },
+          country: [{ name: "Burkina Faso", iso3: "BFA", primary: true }],
+          city: [{ name: "Bobo Dioulasso" }],
+          source: [{ name: "Solidarités International" }],
+          type: [{ name: "Internship" }],
+          theme: [{ name: "Logistics and Telecommunications" }],
+          body: "Stage de logistique à Bobo-Dioulasso pour appuyer l'entrepôt humanitaire pendant trois mois.",
+        },
+      ),
+      reliefJob(
+        { id: 900003 },
+        {
+          title: titleNiger,
+          status: "published",
+          url: "https://evil.example/phish",
+          date: { created: created.toISOString() },
+          country: [{ name: "Niger", iso3: "NER", primary: true }],
+          city: [{ name: "Niamey" }],
+          source: [{ name: "ONG Education Test" }],
+          type: [{ name: "Job" }],
+          theme: [{ name: "Education" }],
+          body: "Enseignement du français et des mathématiques dans une école de Niamey, pour une année scolaire.",
+        },
+      ),
+      reliefJob(
+        { id: 900009 },
+        {
+          title: "Offre reliefwebcheck déjà close",
+          status: "published",
+          date: { created: created.toISOString(), closing: past.toISOString() },
+          country: [{ name: "Mali", iso3: "MLI", primary: true }],
+          city: [{ name: "Bamako" }],
+          source: [{ name: "Close" }],
+          type: [{ name: "Job" }],
+          body: "Cette offre est déjà fermée et ne doit pas être importée dans EmploiSahel.",
+        },
+      ),
+    ];
+
+    const calls = { n: 0 };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.n += 1;
+      const url = String(input);
+      assert.match(url, /https:\/\/api\.reliefweb\.int\/v2\/jobs\?appname=check-emploisahel/);
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body.filter.conditions[0].value, ["MLI", "BFA", "NER"]);
+      assert.equal(body.filter.conditions[1].value, "published");
+      const offset = Number(body.offset || 0);
+      const limit = Number(body.limit || 100);
+      const slice = jobs.slice(offset, offset + limit);
+      return Response.json({ totalCount: jobs.length, count: slice.length, data: slice });
+    };
+    globalThis.fetch = fetchImpl;
+
+    const { POST } = await import("../app/api/cron/import-reliefweb/route");
+    const secret = process.env.CRON_SECRET || "";
+    assert.ok(secret);
+    const denied = await POST(new Request("http://localhost/api/cron/import-reliefweb", { method: "POST" }));
+    assert.equal(denied.status, 401);
+    assert.equal(calls.n, 0);
+    const wrong = await POST(
+      new Request("http://localhost/api/cron/import-reliefweb", {
+        method: "POST",
+        headers: { authorization: "Bearer pas-le-secret" },
+      }),
+    );
+    assert.equal(wrong.status, 401);
+
+    globalThis.fetch = async () => Response.json({ error: { message: "You are not using an approved appname" } }, { status: 403 });
+    const blocked = await POST(
+      new Request("http://localhost/api/cron/import-reliefweb", {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}` },
+      }),
+    );
+    assert.equal(blocked.status, 502);
+    const blockedBody = (await blocked.json()) as { needsApproval: boolean; created: number; message: string };
+    assert.equal(blockedBody.needsApproval, true);
+    assert.equal(blockedBody.created, 0);
+    assert.match(blockedBody.message, /appname/);
+
+    globalThis.fetch = fetchImpl;
+    const imported = await POST(
+      new Request("http://localhost/api/cron/import-reliefweb", {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}` },
+      }),
+    );
+    assert.equal(imported.status, 200);
+    const first = (await imported.json()) as { fetched: number; created: number; skipped: number };
+    assert.deepEqual(first, { fetched: 4, created: 3, skipped: 1 });
+
+    const mali = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900001" } });
+    const burkina = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900002" } });
+    const niger = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900003" } });
+    assert.ok(mali && burkina && niger);
+    assert.equal(mali.status, "pending");
+    assert.equal(mali.company, "OMS");
+    assert.equal(mali.country, "mali");
+    assert.equal(mali.city, "Bamako");
+    assert.equal(mali.contractType, "consultance");
+    assert.equal(mali.sector, "sante");
+    assert.equal(mali.applyMode, "external");
+    assert.equal(mali.contactEmail, null);
+    assert.equal(mali.sourceUrl, "https://reliefweb.int/job/900001");
+    assert.match(mali.applyInstructions, /Source : ReliefWeb/);
+    assert.match(mali.applyInstructions, /https:\/\/reliefweb\.int\/job\/900001/);
+    assert.match(mali.description, /Bamako/);
+    assert.doesNotMatch(mali.description, /<|script|javascript:|alert/i);
+    assert.equal(burkina.city, "Bobo-Dioulasso");
+    assert.equal(burkina.country, "burkina");
+    assert.equal(burkina.contractType, "stage");
+    assert.equal(burkina.sector, "transport");
+    assert.equal(burkina.sourceUrl, "https://reliefweb.int/node/900002");
+    assert.equal(niger.country, "niger");
+    assert.equal(niger.city, "Niamey");
+    assert.equal(niger.contractType, "cdd");
+    assert.equal(niger.sector, "education");
+    assert.equal(niger.sourceUrl, "https://reliefweb.int/node/900003");
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900009" } }), null);
+    assert.equal((await listing({ q: "reliefwebcheck" })).total, 0);
+
+    const employer = await prisma.employerProfile.findFirst({
+      where: { account: { email: RELIEFWEB_EMPLOYER_EMAIL } },
+      include: { account: true },
+    });
+    assert.equal(employer?.name, "Offres ReliefWeb");
+    assert.equal(mali.employerId, employer?.id);
+    assert.notEqual(mali.company, employer?.name);
+    assert.equal(employer?.account.passwordHash, "disabled");
+    assert.equal(employer?.account.emailVerifiedAt, null);
+    await assert.rejects(() => loginAccount(RELIEFWEB_EMPLOYER_EMAIL, "motdepasse-demo", `rw-login-${stamp}`));
+    await requestPasswordReset(RELIEFWEB_EMPLOYER_EMAIL, `rw-reset-${stamp}`);
+    const system = await prisma.account.findUnique({ where: { email: RELIEFWEB_EMPLOYER_EMAIL } });
+    assert.equal(system?.resetTokenHash, null);
+    assert.equal(system?.passwordHash, "disabled");
+
+    const again = await importReliefWebJobs({ fetchImpl, now });
+    assert.deepEqual(again, { fetched: 4, created: 0, skipped: 4 });
+
+    await moderateJob(adminId, mali.id, "approved", "Contrôle import ReliefWeb : publication.");
+    await moderateJob(adminId, burkina.id, "rejected", "Contrôle import ReliefWeb : refus.");
+    jobs[0] = reliefJob({ id: 900001 }, { ...(jobs[0] as { fields: Record<string, unknown> }).fields, title: "Titre approuvé qui ne doit pas être écrasé" });
+    jobs[1] = reliefJob({ id: 900002 }, { ...(jobs[1] as { fields: Record<string, unknown> }).fields, title: "Titre refusé qui ne doit pas revenir en attente" });
+    jobs[2] = reliefJob({ id: 900003 }, { ...(jobs[2] as { fields: Record<string, unknown> }).fields, title: "Titre en attente qui ne doit pas changer" });
+
+    const third = await importReliefWebJobs({ fetchImpl, now });
+    assert.equal(third.created, 0);
+    assert.equal(third.skipped, 4);
+    const after = await prisma.job.findMany({
+      where: { sourceKey: { in: ["reliefweb:900001", "reliefweb:900002", "reliefweb:900003"] } },
+    });
+    const byKey = new Map(after.map((job) => [job.sourceKey, job]));
+    assert.equal(byKey.get("reliefweb:900001")?.status, "approved");
+    assert.equal(byKey.get("reliefweb:900001")?.title, titleMali);
+    assert.equal(byKey.get("reliefweb:900002")?.status, "rejected");
+    assert.equal(byKey.get("reliefweb:900002")?.title, titleBurkina);
+    assert.equal(byKey.get("reliefweb:900003")?.status, "pending");
+    assert.equal(byKey.get("reliefweb:900003")?.title, titleNiger);
+    assert.equal((await listing({ q: "reliefwebcheck bamako" })).total, 1);
+    assert.equal(await getPublicJob("reliefweb-900002"), null);
+    const publicJob = await getPublicJob("reliefweb-900001");
+    assert.ok(publicJob);
+    assert.match(publicJob.applyInstructions, /Source : ReliefWeb/);
+    const full = await prisma.job.findUnique({
+      where: { id: mali.id },
+      include: { employer: { include: { account: true } } },
+    });
+    assert.ok(full?.employer);
+    await assert.rejects(() => applyToJob(candidate, full, new FormData(), `rw-apply-${stamp}`));
+
+    console.log(`ReliefWeb : fetched ${first.fetched}, created ${first.created}, puis second passage created ${again.created}`);
+  } finally {
+    if (previousAppname === undefined) delete process.env.RELIEFWEB_APPNAME;
+    else process.env.RELIEFWEB_APPNAME = previousAppname;
+    globalThis.fetch = previousFetch;
+    await prisma.job.deleteMany({ where: { source: "reliefweb" } });
+  }
+}
+
 async function main() {
   resetRateLimits();
   writeFileSync("data/mail.log", "");
+  await prisma.job.deleteMany({ where: { source: "reliefweb" } });
 
   assert.equal(await prisma.job.count({ where: { status: "approved" } }), 20);
   assert.equal(await prisma.job.count({ where: { status: "pending" } }), 3);
@@ -134,7 +415,10 @@ async function main() {
   assert.ok(alerts.sent >= 1);
   assert.ok(mails().some((mail) => mail.to === candidateEmail && mail.subject.toLowerCase().includes("offre")));
 
-  console.log("Contrôles v1 : recherche, vérification, modération, candidature, alerte : ok");
+  assert.ok(candidate.candidate);
+  await checkReliefWeb(admin.id, { ...candidate.candidate, account: candidate });
+
+  console.log("Contrôles v1 : recherche, vérification, modération, candidature, alerte, import ReliefWeb : ok");
 }
 
 main()
@@ -146,6 +430,7 @@ main()
     for (const account of accounts) {
       if (account.employer) await prisma.job.deleteMany({ where: { employerId: account.employer.id } });
     }
+    await prisma.job.deleteMany({ where: { source: "reliefweb" } });
     await prisma.account.deleteMany({ where: { email: { in: [employerEmail, candidateEmail] } } });
     await prisma.$disconnect();
   })

@@ -8,6 +8,7 @@ export function JobCard({ job }: { job: Job }) {
       <span className="badges">
         <span className={`badge contract-${job.contractType}`}>{contractLabel(job.contractType)}</span>
         <span className="badge quiet">{sectorLabel(job.sector)}</span>
+        {job.source === "reliefweb" ? <span className="badge quiet">ReliefWeb</span> : null}
       </span>
       <span className="job-title">{job.title}</span>
       <span className="job-company">{job.company}</span>
