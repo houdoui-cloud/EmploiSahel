@@ -46,6 +46,18 @@ function reliefJob(partial: Record<string, unknown>, fields: Record<string, unkn
   return { ...partial, fields };
 }
 
+// Identifiants réservés au contrôle. Hors de la plage réelle ReliefWeb, et seuls ceux-ci sont effacés.
+const reliefFixtureIds = ["990000000001", "990000000002", "990000000003"] as const;
+const reliefCheckSentinel = "reliefweb:keep-check";
+
+async function deleteReliefWebFixtures() {
+  await prisma.job.deleteMany({ where: { sourceKey: { in: reliefFixtureIds.map((id) => `reliefweb:${id}`) } } });
+}
+
+async function deleteReliefWebCheckSentinel() {
+  await prisma.job.deleteMany({ where: { sourceKey: reliefCheckSentinel } });
+}
+
 async function checkReliefWeb(adminId: string, candidate: Parameters<typeof applyToJob>[0]) {
   const plain = plainFromMarkup(
     "<p>Bonjour <b>Bamako</b></p><script>alert(1)</script><a href=\"javascript:alert(1)\">x</a> <a href=\"https://reliefweb.int/x\">lien</a>\n\n## Titre\n\n**important**",
@@ -92,6 +104,7 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
   process.env.RELIEFWEB_APPNAME = "check-emploisahel";
   const previousFetch = globalThis.fetch;
   try {
+    const reliefBefore = await prisma.job.count({ where: { source: "reliefweb" } });
     await assert.rejects(
       () => importReliefWebJobs({ fetchImpl: async () => Response.json({ error: { message: "You are not using an approved appname" } }, { status: 403 }) }),
       (error: unknown) => {
@@ -103,18 +116,18 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
         return true;
       },
     );
-    assert.equal(await prisma.job.count({ where: { source: "reliefweb" } }), 0);
+    assert.equal(await prisma.job.count({ where: { source: "reliefweb" } }), reliefBefore);
 
     const titleMali = "Coordinateur reliefwebcheck Bamako";
     const titleBurkina = "Stage reliefwebcheck Bobo";
     const titleNiger = "Enseignant reliefwebcheck Niamey";
     const jobs = [
       reliefJob(
-        { id: 900001 },
+        { id: 990000000001 },
         {
           title: titleMali,
           status: "published",
-          url: "https://reliefweb.int/job/900001",
+          url: "https://reliefweb.int/job/990000000001",
           date: { created: created.toISOString(), closing: closing.toISOString() },
           country: [
             { name: "Mali", iso3: "MLI", primary: true },
@@ -126,11 +139,11 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
           theme: [{ name: "Health" }],
           career_categories: [{ name: "Program/Project Management" }],
           experience: [{ name: "3-4 years" }],
-          body: "<p>Nous recrutons à Bamako pour un poste de coordination santé.</p><script>alert('xss')</script><p>Voir <a href=\"javascript:alert(1)\">ici</a> et <a href=\"https://reliefweb.int/job/900001\">l'annonce</a>.</p>",
+          body: "<p>Nous recrutons à Bamako pour un poste de coordination santé.</p><script>alert('xss')</script><p>Voir <a href=\"javascript:alert(1)\">ici</a> et <a href=\"https://reliefweb.int/job/990000000001\">l'annonce</a>.</p>",
         },
       ),
       reliefJob(
-        { id: 900002 },
+        { id: 990000000002 },
         {
           title: titleBurkina,
           status: "published",
@@ -144,7 +157,7 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
         },
       ),
       reliefJob(
-        { id: 900003 },
+        { id: 990000000003 },
         {
           title: titleNiger,
           status: "published",
@@ -159,7 +172,7 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
         },
       ),
       reliefJob(
-        { id: 900009 },
+        { id: 990000000009 },
         {
           title: "Offre reliefwebcheck déjà close",
           status: "published",
@@ -226,9 +239,9 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
     const first = (await imported.json()) as { fetched: number; created: number; skipped: number };
     assert.deepEqual(first, { fetched: 4, created: 3, skipped: 1 });
 
-    const mali = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900001" } });
-    const burkina = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900002" } });
-    const niger = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900003" } });
+    const mali = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:990000000001" } });
+    const burkina = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:990000000002" } });
+    const niger = await prisma.job.findUnique({ where: { sourceKey: "reliefweb:990000000003" } });
     assert.ok(mali && burkina && niger);
     assert.equal(mali.status, "pending");
     assert.equal(mali.company, "OMS");
@@ -238,22 +251,22 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
     assert.equal(mali.sector, "sante");
     assert.equal(mali.applyMode, "external");
     assert.equal(mali.contactEmail, null);
-    assert.equal(mali.sourceUrl, "https://reliefweb.int/job/900001");
+    assert.equal(mali.sourceUrl, "https://reliefweb.int/job/990000000001");
     assert.match(mali.applyInstructions, /Source : ReliefWeb/);
-    assert.match(mali.applyInstructions, /https:\/\/reliefweb\.int\/job\/900001/);
+    assert.match(mali.applyInstructions, /https:\/\/reliefweb\.int\/job\/990000000001/);
     assert.match(mali.description, /Bamako/);
     assert.doesNotMatch(mali.description, /<|script|javascript:|alert/i);
     assert.equal(burkina.city, "Bobo-Dioulasso");
     assert.equal(burkina.country, "burkina");
     assert.equal(burkina.contractType, "stage");
     assert.equal(burkina.sector, "transport");
-    assert.equal(burkina.sourceUrl, "https://reliefweb.int/node/900002");
+    assert.equal(burkina.sourceUrl, "https://reliefweb.int/node/990000000002");
     assert.equal(niger.country, "niger");
     assert.equal(niger.city, "Niamey");
     assert.equal(niger.contractType, "cdd");
     assert.equal(niger.sector, "education");
-    assert.equal(niger.sourceUrl, "https://reliefweb.int/node/900003");
-    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "reliefweb:900009" } }), null);
+    assert.equal(niger.sourceUrl, "https://reliefweb.int/node/990000000003");
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "reliefweb:990000000009" } }), null);
     assert.equal((await listing({ q: "reliefwebcheck" })).total, 0);
 
     const employer = await prisma.employerProfile.findFirst({
@@ -276,26 +289,26 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
 
     await moderateJob(adminId, mali.id, "approved", "Contrôle import ReliefWeb : publication.");
     await moderateJob(adminId, burkina.id, "rejected", "Contrôle import ReliefWeb : refus.");
-    jobs[0] = reliefJob({ id: 900001 }, { ...(jobs[0] as { fields: Record<string, unknown> }).fields, title: "Titre approuvé qui ne doit pas être écrasé" });
-    jobs[1] = reliefJob({ id: 900002 }, { ...(jobs[1] as { fields: Record<string, unknown> }).fields, title: "Titre refusé qui ne doit pas revenir en attente" });
-    jobs[2] = reliefJob({ id: 900003 }, { ...(jobs[2] as { fields: Record<string, unknown> }).fields, title: "Titre en attente qui ne doit pas changer" });
+    jobs[0] = reliefJob({ id: 990000000001 }, { ...(jobs[0] as { fields: Record<string, unknown> }).fields, title: "Titre approuvé qui ne doit pas être écrasé" });
+    jobs[1] = reliefJob({ id: 990000000002 }, { ...(jobs[1] as { fields: Record<string, unknown> }).fields, title: "Titre refusé qui ne doit pas revenir en attente" });
+    jobs[2] = reliefJob({ id: 990000000003 }, { ...(jobs[2] as { fields: Record<string, unknown> }).fields, title: "Titre en attente qui ne doit pas changer" });
 
     const third = await importReliefWebJobs({ fetchImpl, now });
     assert.equal(third.created, 0);
     assert.equal(third.skipped, 4);
     const after = await prisma.job.findMany({
-      where: { sourceKey: { in: ["reliefweb:900001", "reliefweb:900002", "reliefweb:900003"] } },
+      where: { sourceKey: { in: ["reliefweb:990000000001", "reliefweb:990000000002", "reliefweb:990000000003"] } },
     });
     const byKey = new Map(after.map((job) => [job.sourceKey, job]));
-    assert.equal(byKey.get("reliefweb:900001")?.status, "approved");
-    assert.equal(byKey.get("reliefweb:900001")?.title, titleMali);
-    assert.equal(byKey.get("reliefweb:900002")?.status, "rejected");
-    assert.equal(byKey.get("reliefweb:900002")?.title, titleBurkina);
-    assert.equal(byKey.get("reliefweb:900003")?.status, "pending");
-    assert.equal(byKey.get("reliefweb:900003")?.title, titleNiger);
+    assert.equal(byKey.get("reliefweb:990000000001")?.status, "approved");
+    assert.equal(byKey.get("reliefweb:990000000001")?.title, titleMali);
+    assert.equal(byKey.get("reliefweb:990000000002")?.status, "rejected");
+    assert.equal(byKey.get("reliefweb:990000000002")?.title, titleBurkina);
+    assert.equal(byKey.get("reliefweb:990000000003")?.status, "pending");
+    assert.equal(byKey.get("reliefweb:990000000003")?.title, titleNiger);
     assert.equal((await listing({ q: "reliefwebcheck bamako" })).total, 1);
-    assert.equal(await getPublicJob("reliefweb-900002"), null);
-    const publicJob = await getPublicJob("reliefweb-900001");
+    assert.equal(await getPublicJob("reliefweb-990000000002"), null);
+    const publicJob = await getPublicJob("reliefweb-990000000001");
     assert.ok(publicJob);
     assert.match(publicJob.applyInstructions, /Source : ReliefWeb/);
     const full = await prisma.job.findUnique({
@@ -306,18 +319,47 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
     await assert.rejects(() => applyToJob(candidate, full, new FormData(), `rw-apply-${stamp}`));
 
     console.log(`ReliefWeb : fetched ${first.fetched}, created ${first.created}, puis second passage created ${again.created}`);
+
+    await prisma.job.create({
+      data: {
+        id: "reliefweb-keep-check",
+        slug: "reliefweb-keep-check",
+        source: "reliefweb",
+        sourceKey: reliefCheckSentinel,
+        sourceUrl: "https://reliefweb.int/node/keep-check",
+        title: "Offre ReliefWeb conservée",
+        company: "Organisation conservée",
+        country: "niger",
+        city: "Niamey",
+        sector: "ong",
+        contractType: "cdd",
+        description: "Offre déjà importée, hors jeu de contrôle, qui doit survivre au nettoyage.",
+        requirements: "Ne pas effacer cette offre.",
+        applyMode: "external",
+        applyInstructions: "Source : ReliefWeb\nhttps://reliefweb.int/node/keep-check",
+        status: "approved",
+        searchBlob: "offre reliefweb conservee",
+        postedAt: now,
+        expiresAt: closing,
+      },
+    });
+    await deleteReliefWebFixtures();
+    assert.ok(await prisma.job.findUnique({ where: { sourceKey: reliefCheckSentinel } }));
+    assert.equal(await prisma.job.findUnique({ where: { sourceKey: "reliefweb:990000000001" } }), null);
   } finally {
     if (previousAppname === undefined) delete process.env.RELIEFWEB_APPNAME;
     else process.env.RELIEFWEB_APPNAME = previousAppname;
     globalThis.fetch = previousFetch;
-    await prisma.job.deleteMany({ where: { source: "reliefweb" } });
+    await deleteReliefWebFixtures();
+    await deleteReliefWebCheckSentinel();
   }
 }
 
 async function main() {
   resetRateLimits();
   writeFileSync("data/mail.log", "");
-  await prisma.job.deleteMany({ where: { source: "reliefweb" } });
+  await deleteReliefWebFixtures();
+  await deleteReliefWebCheckSentinel();
 
   assert.equal(await prisma.job.count({ where: { status: "approved" } }), 20);
   assert.equal(await prisma.job.count({ where: { status: "pending" } }), 3);
@@ -430,7 +472,8 @@ main()
     for (const account of accounts) {
       if (account.employer) await prisma.job.deleteMany({ where: { employerId: account.employer.id } });
     }
-    await prisma.job.deleteMany({ where: { source: "reliefweb" } });
+    await deleteReliefWebFixtures();
+    await deleteReliefWebCheckSentinel();
     await prisma.account.deleteMany({ where: { email: { in: [employerEmail, candidateEmail] } } });
     await prisma.$disconnect();
   })
