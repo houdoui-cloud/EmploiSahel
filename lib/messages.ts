@@ -17,6 +17,7 @@ export const errorMessages: Record<string, string> = {
   deja: "Vous avez déjà postulé à cette offre.",
   motif: "Indiquez un motif d’au moins quelques mots.",
   ferme: "Cette offre ne peut pas être fermée ou renouvelée dans son état actuel.",
+  expiree: "Cette offre importée est déjà close. Elle ne peut pas être publiée.",
   logo: "Le logo doit être une image PNG, JPEG ou WebP de 1 Mo maximum.",
   role: "Cette action n’est pas disponible pour votre compte.",
 };

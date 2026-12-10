@@ -5,6 +5,7 @@ import { loginAccount, registerCandidate, registerEmployer, requestPasswordReset
 import { runAlerts, saveAlert } from "../lib/alerts";
 import { applyToJob, setApplicationStatus } from "../lib/applications";
 import { createJobForEmployer, emptyListing, getPublicJob, listJobs } from "../lib/jobs";
+import { InputError } from "../lib/errors";
 import { moderateJob } from "../lib/moderation";
 import { tokensMatch } from "../lib/password";
 import { rateLimit, resetRateLimits } from "../lib/rate-limit";
@@ -14,6 +15,7 @@ import {
   plainFromMarkup,
   RELIEFWEB_EMPLOYER_EMAIL,
   ReliefWebError,
+  sectorFor,
 } from "../lib/reliefweb";
 import {
   importUnjobsJobs,
@@ -76,6 +78,7 @@ const unjobsFixtureKeys = [
   "unjobs:fixture-mali-1",
   "unjobs:fixture-mali-2",
   "unjobs:fixture-burkina-1",
+  "unjobs:fixture-expiree",
   ...["niger", "mali", "burkina"].flatMap((code) => [1, 2, 3, 4, 5, 6].map((page) => `unjobs:cap-${code}-${page}`)),
 ];
 const unjobsCheckSentinel = "unjobs:keep-check";
@@ -152,6 +155,22 @@ async function checkUnjobs(adminId: string, candidate: Parameters<typeof applyTo
   );
   assert.notEqual(info?.sector, "education");
   assert.equal(info?.city, "Bamako");
+  assert.equal(sectorFor(["Information Management Officer Bamako"]), "numerique");
+  assert.equal(sectorFor(["Information and Communications Technology Specialist Niamey"]), "numerique");
+  assert.equal(sectorFor(["Session de formation des enseignants"]), "education");
+  const managed = mapUnjobsOffer(
+    {
+      id: "fixture-info-mgmt",
+      url: "https://unjobs.org/vacancies/fixture-info-mgmt",
+      title: "Information Management Officer Bamako",
+      organization: "OCHA",
+      updatedAt: null,
+    },
+    null,
+    "mali",
+    new Date("2026-12-10T12:00:00Z"),
+  );
+  assert.equal(managed?.sector, "numerique");
 
   const previousDelay = process.env.UNJOBS_REQUEST_DELAY_MS;
   process.env.UNJOBS_REQUEST_DELAY_MS = "0";
@@ -367,6 +386,39 @@ async function checkUnjobs(adminId: string, candidate: Parameters<typeof applyTo
     const publicJob = await getPublicJob("unjobs-fixture-mali-1");
     assert.ok(publicJob);
     assert.match(publicJob.applyInstructions, /Source : UNjobs/);
+    const teacherDeadline = teacher.expiresAt.getTime();
+    await moderateJob(adminId, teacher.id, "approved", "Contrôle import UNjobs : la date source reste.");
+    const teacherPublished = await prisma.job.findUnique({ where: { id: teacher.id } });
+    assert.equal(teacherPublished?.status, "approved");
+    assert.equal(teacherPublished?.expiresAt.getTime(), teacherDeadline);
+    await prisma.job.create({
+      data: {
+        id: "unjobs-fixture-expiree",
+        slug: "unjobs-fixture-expiree",
+        source: "unjobs",
+        sourceKey: "unjobs:fixture-expiree",
+        sourceUrl: "https://unjobs.org/vacancies/fixture-expiree",
+        title: "Offre unjobscheck déjà échue",
+        company: "Org Close",
+        country: "niger",
+        city: "Niamey",
+        sector: "ong",
+        contractType: "cdd",
+        description: "Cette offre importée a une date de clôture déjà passée au moment de la modération.",
+        requirements: "Ne pas publier cette offre.",
+        applyMode: "external",
+        applyInstructions: "Source : UNjobs\nhttps://unjobs.org/vacancies/fixture-expiree",
+        status: "pending",
+        searchBlob: "offre unjobscheck echue",
+        postedAt: now,
+        expiresAt: new Date(now.getTime() - 86_400_000),
+      },
+    });
+    await assert.rejects(
+      () => moderateJob(adminId, "unjobs-fixture-expiree", "approved", "Contrôle import UNjobs : clôture passée."),
+      (error: unknown) => error instanceof InputError && error.code === "expiree",
+    );
+    assert.equal((await prisma.job.findUnique({ where: { id: "unjobs-fixture-expiree" } }))?.status, "pending");
     const full = await prisma.job.findUnique({
       where: { id: mali.id },
       include: { employer: { include: { account: true } } },
@@ -641,7 +693,10 @@ async function checkReliefWeb(adminId: string, candidate: Parameters<typeof appl
     const again = await importReliefWebJobs({ fetchImpl, now });
     assert.deepEqual(again, { fetched: 4, created: 0, skipped: 4 });
 
+    const reliefDeadline = mali.expiresAt.getTime();
     await moderateJob(adminId, mali.id, "approved", "Contrôle import ReliefWeb : publication.");
+    const reliefPublished = await prisma.job.findUnique({ where: { id: mali.id } });
+    assert.equal(reliefPublished?.expiresAt.getTime(), reliefDeadline);
     await moderateJob(adminId, burkina.id, "rejected", "Contrôle import ReliefWeb : refus.");
     jobs[0] = reliefJob({ id: 990000000001 }, { ...(jobs[0] as { fields: Record<string, unknown> }).fields, title: "Titre approuvé qui ne doit pas être écrasé" });
     jobs[1] = reliefJob({ id: 990000000002 }, { ...(jobs[1] as { fields: Record<string, unknown> }).fields, title: "Titre refusé qui ne doit pas revenir en attente" });

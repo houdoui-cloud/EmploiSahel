@@ -191,15 +191,6 @@ function contractForOffer(title: string, description: string) {
   return "cdd";
 }
 
-/** « formation » est contenu dans « information » et fausserait le secteur Éducation. */
-function sectorForOffer(labels: string[]) {
-  const text = fold(labels.join(" \n "));
-  if (text.includes("information management") || text.includes("information and communications") || text.includes("informatique")) {
-    return sectorFor(labels);
-  }
-  return sectorFor(labels.map((label) => label.replace(/information/gi, "info")));
-}
-
 function squish(value: string) {
   return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -512,7 +503,7 @@ export function mapUnjobsOffer(
     company,
     country,
     city: city || "Non précisée",
-    sector: sectorForOffer([title, company, ...themes, ...skills]),
+    sector: sectorFor([title, company, ...themes, ...skills]),
     contractType: contractForOffer(title, description),
     description,
     requirements,

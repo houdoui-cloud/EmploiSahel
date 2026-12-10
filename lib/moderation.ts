@@ -12,6 +12,8 @@ export async function moderateJob(moderatorId: string, jobId: string, action: st
   const job = await prisma.job.findUnique({ where: { id: jobId }, include: { employer: { include: { account: true } } } });
   if (!job) throw new InputError("introuvable");
   const now = new Date();
+  const imported = job.source === "reliefweb" || job.source === "unjobs";
+  if (action === "approved" && imported && job.expiresAt.getTime() <= now.getTime()) throw new InputError("expiree");
   const days = Math.max(7, Math.round((job.expiresAt.getTime() - job.createdAt.getTime()) / 86_400_000) || 30);
   await prisma.$transaction([
     prisma.job.update({
@@ -19,7 +21,7 @@ export async function moderateJob(moderatorId: string, jobId: string, action: st
       data: {
         status: action,
         closedAt: null,
-        ...(action === "approved" ? { postedAt: now, expiresAt: addDays(now, days) } : {}),
+        ...(action === "approved" ? (imported ? { postedAt: now } : { postedAt: now, expiresAt: addDays(now, days) }) : {}),
       },
     }),
     prisma.moderationDecision.create({

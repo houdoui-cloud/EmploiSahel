@@ -250,7 +250,12 @@ function organisation(value: unknown) {
 export function sectorFor(labels: string[]) {
   const text = fold(labels.join(" \n "));
   for (const rule of SECTOR_RULES) {
-    if (text.includes(fold(rule.needle))) return rule.code;
+    const needle = fold(rule.needle);
+    if (needle === "formation") {
+      if (/\bformations?\b/.test(text)) return rule.code;
+      continue;
+    }
+    if (text.includes(needle)) return rule.code;
   }
   return "ong";
 }
